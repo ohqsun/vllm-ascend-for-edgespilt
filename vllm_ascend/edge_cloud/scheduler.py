@@ -130,6 +130,10 @@ class FixedAB:
                 protected = prefix
             if not protected:
                 return None
+            # Hold the accepted heads outside the heap. A later readiness poll
+            # may report an earlier device timestamp after this reservation.
+            for _ in protected:
+                heapq.heappop(self.queues[b])
         for stage, queue in enumerate(self.queues[:b]):
             chain = Chain(stage, protected=protected, reserved_tokens=reserve)
             if queue and self._fits(chain, (queue[0][2],)):
@@ -146,10 +150,7 @@ class FixedAB:
         inherited = len(members)
         queue = self.queues[stage]
         if stage == self.layout.b:
-            for expected in chain.protected:
-                unit = heapq.heappop(queue)[2]
-                if unit != expected:
-                    raise RuntimeError("protected deep-entry prefix changed")
+            for unit in chain.protected:
                 self.queued.remove(unit.request)
             members += chain.protected
         while queue:

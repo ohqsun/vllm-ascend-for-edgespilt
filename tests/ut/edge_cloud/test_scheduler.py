@@ -31,6 +31,16 @@ def test_deep_reservation_forces_b_only():
     assert [p.next_action().stage for _ in range(3)] == [1, 0, 1]
 
 
+def test_late_readiness_report_cannot_displace_a_reserved_b_member():
+    planner = FixedAB(Layout((2, 4), (1, 2), (1, 2)))
+    for name, entry, ready in (("a", 0, 1), ("reserved", 1, 10)):
+        planner.offer(Work(name, 0, entry, 0, 1, "decode", True), ready)
+    assert planner.next_action().stage == 0
+    planner.offer(Work("newly-observed", 0, 1, 0, 1, "decode", True), 9)
+    assert [u.request for u in planner.next_action().members] == ["a", "reserved"]
+    assert [u.request for u in planner.next_action().members] == ["newly-observed"]
+
+
 def test_can_start_at_later_entries_and_reject_a_head_by_cost():
     cfg = Layout((2, 4, 6, 8), (1, 2, 3, 4), (1, 2, 3, 4), gamma_a_ms=2)
     for entry in (1, 2):
