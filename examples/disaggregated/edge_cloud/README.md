@@ -1,0 +1,114 @@
+# 在 Ascend 上运行固定 A→B 推理
+
+本分支是 vLLM-Ascend v0.23.0.post1 的独立实验实现，使用原生 vLLM 0.23.0。下面的命令在目标 Linux 环境中执行。首个数值验收对象是未量化的 Qwen3-0.6B，端侧使用一张 A2/A3，云侧使用一张或同一台主机上的固定 HCCL 张量并行组。四个入口按已完成的层数编号。会话在所有 prefill 块和 decode 步使用同一入口。
+
+## 环境和文件
+
+在每台参与推理的机器上准备相同内容的 safetensors 模型目录。使用与硬件匹配的 v0.23.0.post1 官方开发镜像或等价工具链。在官方环境内，从本分支安装插件。下面假设项目挂载在 `/workspace/202611_cloud_layered`，模型挂载在 `/models/Qwen3-0.6B`。环境版本和容器设备映射见[官方安装文档](https://docs.vllm.ai/projects/ascend/en/v0.23.0/installation.html)。
+
+```bash
+cd /workspace/202611_cloud_layered/vllm-ascend
+python -m pip install --no-deps --no-build-isolation -e .
+vllm-ascend-edge-cloud --help
+export MODEL=/models/Qwen3-0.6B
+export EXAMPLE="$PWD/examples/disaggregated/edge_cloud"
+export LAYOUT="$EXAMPLE/layout.json"
+export TRACE="$EXAMPLE/arrivals.jsonl"
+export RUN="$PWD/runs/ascend-01"
+mkdir -p "$RUN"
+```
+
+各终端使用相同的路径变量，输出文件名使用新名字。远端机器各自写本地日志，最后复制到运行回放的机器即可。多机时，客户端 TTFT 和 ITL 来自同一客户端时钟，入口及设备时间来自云主机时钟。模型握手比较权重、推理配置、精度、切分点、上下文长度和各段 token 预算。Hub 模型可用 `--revision` 固定提交。本地目录在启动时读取权重计算指纹。
+
+## 运行分段端云服务
+
+以下是两张 NPU 的最小部署。卡 0 在一个端进程上承载四个入口，卡 1 用作云。云侧 TP2 时，把云进程的可见卡改成例如 `1,2`，并将 `--tensor-parallel-size` 改成 2。每个环境变量中的值均为本机可见的物理卡号。
+
+云侧终端执行以下命令。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=1 vllm-ascend-edge-cloud cloud \
+  --model "$MODEL" --layout "$LAYOUT" --tensor-parallel-size 1 \
+  --dtype bfloat16 --bind 'tcp://*:7000' --events "$RUN/cloud.jsonl"
+```
+
+端侧终端执行以下命令。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0 vllm-ascend-edge-cloud edge \
+  --model "$MODEL" --layout "$LAYOUT" --cuts 4 8 16 24 \
+  --cloud tcp://127.0.0.1:7000 --bind 'tcp://*:7100' --events "$RUN/edge.jsonl"
+```
+
+客户端回放四入口的示例请求。
+
+```bash
+vllm-ascend-edge-cloud replay --backend fixed-ab --trace "$TRACE" \
+  --edge edge1=tcp://127.0.0.1:7100 --edge edge2=tcp://127.0.0.1:7100 \
+  --edge edge3=tcp://127.0.0.1:7100 --edge edge4=tcp://127.0.0.1:7100 \
+  --device-events "$RUN/cloud.jsonl" --output "$RUN/split.json"
+```
+
+在四台异构端上部署时，每台运行一个 `edge`，各自指定 `--cuts 4`、`--cuts 8`、`--cuts 16` 或 `--cuts 24`，把 `--cloud` 指向云侧可达地址。回放的四个 `--edge` 地址分别指向对应端。切分点 24 的请求直接排入 B。端进程每十秒发送心跳。云侧租约默认 120 秒，可通过 `--heartbeat-seconds` 和 `--lease-seconds` 调整，租约应长于心跳周期及预期调度抖动。已提交的成员在配对 B 完成后释放页。
+
+## 原生连续组批基线
+
+结束本轮端云服务，释放云卡，在同一组云卡上启动完整模型。以下命令对应示例布局的 B 预算，即 7 个 token 和 7 个序列。使用新的日志目录，每个 TP rank 会独立写一个文件。按上面的绝对路径设置 `RUN`，然后在同一个 shell 中启动基线。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=1 vllm serve "$MODEL" --served-model-name qwen-baseline \
+  --tensor-parallel-size 1 --dtype bfloat16 --max-model-len 256 \
+  --max-num-batched-tokens 7 --max-num-seqs 7 --no-enable-prefix-caching \
+  --gpu-memory-utilization 0.9 --port 8000 \
+  --worker-cls vllm_ascend.edge_cloud.native.TimedWorker \
+  --additional-config "{\"edge_cloud_native_events\":\"$RUN/native-ranks\"}"
+```
+
+保留原生调度、采样和默认图策略。若实验需要 eager 基线，可在命令中加 `--enforce-eager` 并单独命名这组结果。基线的 V1 runner 使用默认的同步指数采样开关。等客户端收完 token、各 rank 日志落盘后关联设备事件。
+
+```bash
+vllm-ascend-edge-cloud replay --backend native --trace "$TRACE" \
+  --model qwen-baseline --native-url http://127.0.0.1:8000/v1 --output "$RUN/native-client.json"
+
+vllm-ascend-edge-cloud replay --from-result "$RUN/native-client.json" \
+  --device-events "$RUN"/native-ranks/rank-*.jsonl --compare "$RUN/split.json" \
+  --output "$RUN/comparison.json"
+```
+
+## 接纳标定与 ACL Graph
+
+- 示例布局默认 eager。云侧使用 Ascend 原生分页 FIA，页大小为 128 个 token。每层有 17 页，页 0 留作图捕获，16 页可分配。端和云各自持有本地层 KV，跨端传输 hidden 和 residual。
+- 例如在布局加入 `"graph_shapes": [[129], [129,130]]`。每项按本段实际请求顺序列出**本步完成后的上下文长度**。纯 decode、每请求一个 token、段容量允许、全部 TP rank 捕获成功时才回放。其他批次走 eager。启动日志的 `graph_keys` 是实际捕获集合，完成事件里有每个 rank 的 `mode`。捕获失败会重建云侧 worker 组并回到 eager。
+- 标定占用独立云执行器。先结束使用相同云卡的服务，再运行下面的命令。可选的 `--shapes "$RUN/cloud.jsonl"` 会补充先前实际出现的批形；默认也覆盖可驻留上下文桶内各个单请求 prefill 块长。估时取预热后各次实测的最大值。多请求形状缺测时，该候选合批不能通过已启用的耗时预算。该预算按测量估计，TTFT / ITL 仍须从客户端逐入口评估。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=1 vllm-ascend-edge-cloud profile \
+  --model "$MODEL" --layout "$LAYOUT" --tensor-parallel-size 1 \
+  --shapes "$RUN/cloud.jsonl" --warmup 2 --repeat 5 --output "$RUN/costs.json"
+```
+
+在布局中设置 `gamma_a_ms` 和/或 `gamma_b_ms`，然后给 `cloud` 加 `--cost-profile "$RUN/costs.json"`。校验包含模型配置、NPU 型号、TP、图集合和 KV 布局。修改这些条件后重新标定。
+
+## 读结果和验收
+
+| 输出 | 含义 |
+| --- | --- |
+| `by_cut[cut].ttft_ms`、`itl_ms` | 客户端从提交到首 token，以及相邻 token 接收间隔的分布 |
+| `device.by_entry[i].queue_ms` | 云侧确认就绪并入队后，到首次冻结选择的时间。索引 i 从 0 开始 |
+| `ready_to_first_ms`、`after_pick_ms` | 激活与 KV 同时就绪到本请求首段启动，以及冻结后至启动的时间 |
+| `device.by_stage[s].rank_layout_ms`、`rank_graph_staging_ms` | 每 rank 的激活拼接、图输入准备与输出保存时间 |
+| `device.cloud_npu_ms` | 全部已完成云段的设备事件区间之和。固定 TP 取同一动作最早启动至最晚完成，每个动作记一次 |
+| `comparison.npu_time_reduction` | 1 减去分段云设备时间与同机原生基线设备时间之比 |
+| `comparison.all_split_slos_met`、`token_mismatch_requests` | 已知违约为 false，全部有预算且通过为 true，预算覆盖不足为 null。同时给出两边输出 token 不同的请求名 |
+
+分段设备区间覆盖云侧激活拼接、前向和图缓冲操作。H2D/D2H、网络与 CPU 选批另有事件。原生设备区间覆盖输入预处理调用到 logits 和实际采样的两个区间。两者均用 NPU event 量取流上的经过时间，区间内可含设备等待提交下一算子的空闲。日志保留每 rank 的时钟对齐误差。示例轨迹只规定到达时刻和工作量。要判定 SLO，请给每行加入实际的 `ttft_ms` 和 `itl_ms`。
+
+在该分支根目录运行目标机验收。第一张卡给端，后续卡给云。两张卡可运行 TP1 三条链路（eager、图与真实服务）；三张卡可覆盖 TP2。
+
+```bash
+python -m pytest -q tests/ut/edge_cloud
+python -m pytest -q tests/e2e/edge_cloud \
+  --edge-cloud-model "$MODEL" --edge-cloud-devices 0,1,2
+```
+
+数值用例使用独立完整的 Transformers FP32 Qwen3 作为参照，覆盖所有切分点、混合 prefill/decode、跨第 128 个 token 的 KV 读写、图命中和 eager 回退。服务用例通过端云 TCP 和原生 HTTP 发送相同 trace，检查贪心 token 和计时日志的完整性。指定图的数值用例要求在目标环境实际发生回放。实现交付时仅完成源码审阅和 Git 核对，数值、图支持和性能结果待目标机运行。
