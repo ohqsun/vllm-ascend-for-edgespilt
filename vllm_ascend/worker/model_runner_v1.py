@@ -2249,6 +2249,9 @@ class NPUModelRunner(GPUModelRunner):
                     else total_num_scheduled_tokens,
                 )
 
+            meter = getattr(self, "edge_cloud_timing", None)
+            if meter is not None:
+                meter.begin(scheduler_output)
             (
                 input_ids,
                 inputs_embeds,
@@ -2378,6 +2381,8 @@ class NPUModelRunner(GPUModelRunner):
                 logits = broadcasted["logits"]
 
             # Apply structured output bitmasks if present
+            if meter is not None:
+                meter.mark("forward_end")
             self.execute_model_state = ExecuteModelState(
                 scheduler_output,
                 logits,
@@ -2455,7 +2460,12 @@ class NPUModelRunner(GPUModelRunner):
             logits = logits.to(self.device).to(logits_dtype)
 
         with record_function_or_nullcontext("sample_token"):
+            meter = getattr(self, "edge_cloud_timing", None)
+            if meter is not None:
+                meter.mark("sample_start")
             sampler_output = self._sample(logits, spec_decode_metadata)
+            if meter is not None:
+                meter.finish()
 
         if self.need_accepted_tokens:
             if self.sampling_done_event is None:

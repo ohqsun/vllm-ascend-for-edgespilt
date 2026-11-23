@@ -3,7 +3,6 @@
 
 """Segment RPCs run in the same persistent vLLM workers on every TP rank."""
 
-import time
 from dataclasses import dataclass
 
 import msgspec
@@ -22,6 +21,7 @@ from .device import SegmentAttention, causal_mask
 from .model import load_partition, local_stages
 from .pages import BatchRows
 from .protocol import Action, Layout, Work
+from .timing import EventClock
 
 Tables = tuple[tuple[int, ...], ...]
 
@@ -103,17 +103,15 @@ class SegmentWorker(NPUWorker):
 
         self.graphs = DecodeGraphs(self)
         self.force_eager = False
-        self.anchor = event()
         torch.npu.synchronize(self.device)
-        before = time.monotonic_ns()
-        self.anchor.record(self.compute)
-        self.anchor.synchronize()
-        after = time.monotonic_ns()
-        self.anchor_ns = (before + after) // 2
-        self.anchor_error_ns = (after - before) // 2
+        self.timer = EventClock(self.compute)
 
     def clock(self, stamp) -> int:
-        return self.anchor_ns + round(self.anchor.elapsed_time(stamp) * 1e6)
+        return self.timer.time_ns(stamp)
+
+    def _refresh_clock(self):
+        if not self.inputs and not self.running and not self.carry:
+            self.timer = self.timer.refresh_if_idle(self.compute)
 
     def capacity(self):
         free, total = torch.npu.mem_get_info(self.device)
@@ -128,6 +126,7 @@ class SegmentWorker(NPUWorker):
     @torch.inference_mode()
     def profile_action(self, action, tables, force_eager=False):
         """Seed representative device inputs on an isolated calibration executor."""
+        self._refresh_clock()
         chunks = []
         if action.inherited:
             chunks.append((None, sum(u.count for u in action.members[:action.inherited])))
@@ -172,6 +171,7 @@ class SegmentWorker(NPUWorker):
 
     @torch.inference_mode()
     def put_input(self, unit: Work, frames):
+        self._refresh_clock()
         if unit.request in self.inputs:
             raise ValueError("duplicate activation upload")
         with torch.npu.stream(self.upload):
@@ -275,7 +275,7 @@ class SegmentWorker(NPUWorker):
             "npu_ms": duration,
             "layout_ms": item.start.elapsed_time(item.packed),
             "graph_staging_ms": sum(a.elapsed_time(b) for a, b in item.graph_copies),
-            "clock_error_ns": self.anchor_error_ns, "mode": item.mode,
+            "clock_error_ns": self.timer.error_ns, "mode": item.mode,
             "frames": self.frames(item.host) if item.host is not None else None,
         }
 
