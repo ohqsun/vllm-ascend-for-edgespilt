@@ -29,7 +29,10 @@ def checkpoint_digest(config):
     if not names:
         raise ValueError("use a local safetensors Qwen3 checkpoint")
     digest = hashlib.sha256()
-    for name in ["config.json", *names]:
+    configs = ["config.json"]
+    if (path / "generation_config.json").is_file():
+        configs.append("generation_config.json")
+    for name in [*configs, *names]:
         part = hashlib.sha256()
         with (path / name).open("rb") as stream:
             while block := stream.read(4 << 20):
@@ -38,10 +41,10 @@ def checkpoint_digest(config):
     return "sha256:" + digest.hexdigest()
 
 
-def checkpoint_key(engine, name, digest=None):
+def checkpoint_key(engine, digest):
     cfg = engine.config.model_config
-    identity = ("ascend-fixed-ab-v1", digest or checkpoint_digest(cfg), str(cfg.dtype),
-                engine.layout.cuts, engine.layout.tokens)
+    identity = ("ascend-fixed-ab-v1", digest, str(cfg.dtype),
+                engine.layout.cuts, engine.layout.tokens, engine.layout.max_model_len)
     return hashlib.sha256(msgspec.json.encode(identity)).hexdigest()
 
 

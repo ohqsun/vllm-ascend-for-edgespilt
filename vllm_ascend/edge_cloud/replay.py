@@ -300,6 +300,9 @@ def compare(a, b):
         raise ValueError("the compared cloud NPU models differ")
     if any(rank["token_limit"] != cloud_cfg["layout"]["tokens"][-1] for rank in ranks):
         raise ValueError("align the native token limit with the B token budget")
+    layout = cloud_cfg["layout"]
+    if any(rank["sequence_limit"] != min(layout["sequences"][-1], layout["tokens"][-1]) for rank in ranks):
+        raise ValueError("align the native sequence limit with the B sequence budget")
     groups = split["by_cut"].values()
     passed = all(g["ttft_violations"] == g["itl_violations"] == 0 for g in groups)
     covered = all(g["ttft_assessed"] == g["ttft_ms"]["count"] and

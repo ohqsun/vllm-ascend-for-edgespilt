@@ -7,14 +7,15 @@ from dataclasses import dataclass
 
 import msgspec
 import torch
+import torch_npu
 
 from vllm.config import set_current_vllm_config
 from vllm.distributed import get_tp_group
 from vllm.v1.worker.workspace import init_workspace_manager
 
-import torch_npu
+from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.ops.rotary_embedding import set_cos_and_sin
-from vllm_ascend.utils import enable_sp, flashcomm2_enable
+from vllm_ascend.utils import enable_sp, flashcomm2_enable, set_potential_max_tokens, set_weight_prefetch_method
 from vllm_ascend.worker.worker import NPUWorker
 
 from .device import SegmentAttention, causal_mask
@@ -62,6 +63,11 @@ class SegmentWorker(NPUWorker):
         self.width = self.model_config.hf_text_config.hidden_size
         self.dtype = self.model_config.dtype
         with set_current_vllm_config(self.vllm_config):
+            # The stock model runner initializes these before constructing Qwen3.
+            # Both RMSNorm and dense TP projections call the prefetch method even
+            # when weight prefetching is disabled.
+            set_weight_prefetch_method(get_ascend_config().weight_prefetch_config)
+            set_potential_max_tokens(self.vllm_config)
             self.model = load_partition(self.vllm_config, layout, self.stages, self.device)
             hf = self.model.config
             tp = self.parallel_config.tensor_parallel_size

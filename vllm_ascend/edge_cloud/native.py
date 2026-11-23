@@ -39,6 +39,7 @@ class NativeMeter:
                     "memory_fraction": cfg.cache_config.gpu_memory_utilization,
                     "prefix_caching": cfg.cache_config.enable_prefix_caching,
                     "token_limit": cfg.scheduler_config.max_num_batched_tokens,
+                    "sequence_limit": cfg.scheduler_config.max_num_seqs,
                     "graphs": str(cfg.compilation_config.cudagraph_mode)})
         self.clock = EventClock(torch.npu.current_stream(self.device))
         self.number = 0

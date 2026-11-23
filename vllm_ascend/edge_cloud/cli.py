@@ -69,7 +69,7 @@ def main(argv=None):
                              args.dtype, args.revision, args.memory)
     try:
         digest = checkpoint_digest(engine.config.model_config)
-        key = checkpoint_key(engine, args.model_id or args.model, digest)
+        key = checkpoint_key(engine, digest)
         if args.role == "profile":
             calibrate(engine, key, args)
             return
