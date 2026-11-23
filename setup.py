@@ -541,6 +541,7 @@ setup(
     cmdclass=cmdclass,
     extras_require={},
     entry_points={
+        "console_scripts": ["vllm-ascend-edge-cloud = vllm_ascend.edge_cloud.cli:main"],
         "vllm.platform_plugins": ["ascend = vllm_ascend:register"],
         "vllm.general_plugins": [
             "ascend_kv_connector = vllm_ascend:register_connector",
