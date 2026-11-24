@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from examples.disaggregated.edge_cloud.trace_analysis.analyze_run import backend_summary, split_diagnostics, stats
+from examples.disaggregated.edge_cloud.trace_analysis.edge_groups import audit_edge_calls
 from examples.disaggregated.edge_cloud.trace_export import export_trial, records
 
 
@@ -101,6 +102,14 @@ def analyze(root, native_root):
             edge_config = next(records(root/"edge.jsonl"))
             if config["ingress_batch"] != design["ingress_batch"] or edge_config["prefill_chunk"] != design["prefill_chunk"]:
                 raise ValueError("configured cloud or edge differs from experimental condition")
+            limits = {method: design.get(method + "_batch", 1) for method in ("edge_prefix", "edge_tail")}
+            if any(edge_config.get(method + "_batch", 1) != cap for method, cap in limits.items()):
+                raise ValueError("configured edge batching differs from experimental condition")
+            wires = {r["request"]: r["wire_id"] for r in result["requests"]}
+            step_keys = {(wires[r["id"]], index) for r in trace["requests"] for index in range(len(r["steps"]))}
+            sequence_limit = design["layout"]["sequences"][-1]
+            detail["edge_groups"] = audit_edge_calls(records(root/"edge.jsonl"), step_keys,
+                {k: min(v, sequence_limit) for k, v in limits.items()}, design["layout"]["tokens"][-1])
             detail.update(split_diagnostics(trace, design["layout"]))
             expected = sum(len(r["steps"]) for r in trace["requests"])
             detail["upload_groups"] = upload_groups(records(directory/"cloud.jsonl"),

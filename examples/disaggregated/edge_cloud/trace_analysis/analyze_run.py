@@ -517,6 +517,8 @@ def split_diagnostics(trace, layout):
         "edge_host_worker": {
             "prefix_rpc_sum_ms": sum(b - a for a, b in edge_lane["prefix"]),
             "tail_rpc_sum_ms": sum(b - a for a, b in edge_lane["tail"]),
+            "prefix_rpc_union_ms": merged_time(edge_lane["prefix"]),
+            "tail_rpc_union_ms": merged_time(edge_lane["tail"]),
             "rpc_union_ms": edge_union,
             "concurrent_with_cloud_tp_union_ms": overlap,
             "outside_cloud_tp_union_ms": edge_union - overlap,
