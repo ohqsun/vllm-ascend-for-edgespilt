@@ -205,3 +205,38 @@ python "$EXAMPLE/trace_viewer/build.py" "$REPORT/traces" \
 ```
 
 用浏览器直接打开 `index.html`。页面可按时延和后端选择回放、展开四个 rank、检查各段继承和补入的批成员，并定位最长 ITL 对应的入口等待和 FCFS 队首。云设备、端侧线程和链路可同时活动，各轨道的持续时间可以重叠。
+
+### 128/128 切块与收包对照
+
+`--edge-cloud-chunk-case` 独立控制端侧 prefill 切块和云侧收包方式。默认四个入口的单块上限依次为 16、32、48、64。选择 24 时实际为 16、24、24、24，选择 16 时均为 16。decode 每步始终处理每请求一个 token。逐条收包每次处理一条消息，批量收包每次最多处理 16 条已经可读的消息，随后执行一次调度。连续的有效上传可共用一次 TP 调用，仍按各自的激活、KV 就绪情况进入 FCFS 队列。
+
+下面的命令使用五卡容器内的逻辑卡号。从仓库根目录执行，`MODEL` 指向本机权重，`RUN` 指向本次单独使用的新目录。每次启动服务后用四个请求预热，再用同一条轨迹做三轮正式回放。末尾重新启动原生服务，核对整场实验前后的基线漂移。
+
+```bash
+RUN=$(mktemp -d)
+EXAMPLE=examples/disaggregated/edge_cloud
+mkdir "$RUN/evidence"
+for name in native one-default batch-24 one-16 batch-default one-24 batch-16 native-end; do
+  condition="$name"
+  if [ "$name" = native-end ]; then condition=native; fi
+  python -m pytest -q -s -x tests/e2e/edge_cloud/test_network_experiment.py \
+    --edge-cloud-model "$MODEL" --edge-cloud-devices 0,1,2,3,4 --edge-cloud-tp 4 \
+    --edge-cloud-dtype float16 --edge-cloud-one-way-ms 10 --edge-cloud-repeats 3 \
+    --edge-cloud-chunk-case "$condition" --basetemp "$RUN/$name" || exit 1
+  python -m examples.disaggregated.edge_cloud.trace_analysis.chunk_case \
+    "$RUN/$name/test_balanced_four_edge_networ0" "$RUN/native/test_balanced_four_edge_networ0" \
+    "$RUN/evidence/$name.json" || exit 1
+done
+python -m examples.disaggregated.edge_cloud.trace_analysis.chunk_matrix \
+  "$RUN/evidence" "$RUN/evidence/summary.json"
+```
+
+在云侧四卡单独空闲时，可实测 B 的 8、12、16 条纯 decode 或混合批，另有 1、4 条的纯 decode 作为参照。微基准复用分段执行器、分页 KV、激活拼接和真实后缀层。每种形状预热四次，再测十二次，输出每个 rank 的设备事件和组时间。以下可见设备编号对应同一个五卡容器。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=1,2,3,4 python "$EXAMPLE/benchmark_suffix.py" \
+  --model "$MODEL" --layout "$EXAMPLE/network-layout.json" --tp 4 \
+  --output "$RUN/evidence/suffix.json"
+```
+
+`summary.json` 保留各配置三轮的均值、极值和逐轮数值。云时间比以首组三轮原生的均值为分母，每入口 TTFT 和 ITL 同时给出 P50、P95、P99。各条件 JSON 另有端侧 KV 接纳、上传至云接收的等待、实际 TP 上传调用规模、B 冻结时的入口积压和逐 token 一致性结果。
