@@ -170,3 +170,38 @@ python "$EXAMPLE/network_link.py" --listen-port 7001 --target-port 7000 --one-wa
 | 40 | 10 | 10.912 | 3.504 | 211.4% |
 
 正式回放的 768 对请求全部逐 token 匹配。40 请求/秒、单向 10 ms 时，纯 decode 的分段 A1 平均 1.10 条、B 平均 3.48 条，原生平均 12.32 条。客户端 ITL P95 为分段 1,528.7 ms、原生 91.1 ms。此负载由 16 波请求在 1.506 秒内提交，随后两种服务分别排空各自的队列。
+
+### 四端 128/128 高负载时间线
+
+在 `devserver-swj-1` 上用 FP16、eager 和同一份 Qwen3-0.6B 权重分别回放固定 A→B、原生 TP4。端卡 0 串行运行四个切分点，云卡 4–7 组成一个 TP4。每端 16 条请求，每条输入 128 个 token，固定生成 128 个 token。每个后端先用独立的四请求轨迹预热，再先后回放单向 10 ms 和 0 ms，每个条件正式测一轮。原生保留连续组批，两边使用相同的到达时刻、token ID 和双向 TCP 转发器。
+
+| 单向时延 | 分段累计云时间 | 原生累计云时间 | 分段 / 原生 | 匹配输出 |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 ms | 189.898 s | 49.055 s | 3.871× | 8,192 / 8,192 |
+| 0 ms | 193.119 s | 47.629 s | 4.055× | 8,192 / 8,192 |
+
+10 ms 时，B 调用 2,777 次，累计 148.282 s，A1–A3 共 41.617 s。原生完整模型处理 562 批。纯 decode 批平均包含 3.10 条和 15.21 条请求。分段从首个设备区间到末个设备区间有 31.220 s 未覆盖，其中 24.093 s 与至少一条已经入队、尚未获选的工作单元重叠。累计云时间按每次动作取四个 rank 的设备时间包络，内部空档按所有动作区间的并集计算。两种网络条件各自只有一轮正式观测。
+
+```bash
+python -m pytest -v -s tests/e2e/edge_cloud/test_network_experiment.py \
+  --edge-cloud-128-timeline --edge-cloud-one-way-ms 10 \
+  --edge-cloud-model "$MODEL" --edge-cloud-devices 0,1,2,3,4 --edge-cloud-tp 4 \
+  --edge-cloud-dtype float16 --basetemp "$RUN/new-128"
+```
+
+导出时，`MEASURED` 指向本次 pytest 输出中同时含有 `design.json`、`edge.jsonl` 和 `trials/` 的目录，`SHORT` 指向上一次短请求实验的归档目录，内含 `summary.json` 和 `raw-trials.tar.gz`。`REPORT` 用于存放本轮输出。下面的工具仅依赖 Python 标准库。
+
+```bash
+EXAMPLE=examples/disaggregated/edge_cloud
+python "$EXAMPLE/trace_export.py" "$MEASURED" "$REPORT/traces" \
+  --trial 40rps-d10-r1 --trial 40rps-d0-r1
+python "$EXAMPLE/trace_analysis/recompute_previous.py" "$SHORT" "$REPORT/previous-analysis.json"
+python "$EXAMPLE/trace_analysis/analyze_run.py" "$REPORT/traces" \
+  --reference "$REPORT/previous-analysis.json" --design "$MEASURED/design.json" \
+  --raw-root "$MEASURED" --output "$REPORT/current-analysis.json"
+python "$EXAMPLE/trace_viewer/build.py" "$REPORT/traces" \
+  --previous "$REPORT/previous-analysis.json" --comparisons "$MEASURED/comparisons.json" \
+  --analysis "$REPORT/current-analysis.json" --output "$REPORT/index.html"
+```
+
+用浏览器直接打开 `index.html`。页面可按时延和后端选择回放、展开四个 rank、检查各段继承和补入的批成员，并定位最长 ITL 对应的入口等待和 FCFS 队首。云设备、端侧线程和链路可同时活动，各轨道的持续时间可以重叠。
