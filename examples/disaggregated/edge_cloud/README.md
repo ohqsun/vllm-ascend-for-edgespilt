@@ -36,7 +36,7 @@ ASCEND_RT_VISIBLE_DEVICES=1 vllm-ascend-edge-cloud cloud \
 
 ```bash
 ASCEND_RT_VISIBLE_DEVICES=0 vllm-ascend-edge-cloud edge \
-  --model "$MODEL" --layout "$LAYOUT" --cuts 4 8 16 24 \
+  --model "$MODEL" --layout "$LAYOUT" --cuts 2 4 6 8 \
   --cloud tcp://127.0.0.1:7000 --bind 'tcp://*:7100' --events "$RUN/edge.jsonl"
 ```
 
@@ -49,7 +49,7 @@ vllm-ascend-edge-cloud replay --backend fixed-ab --trace "$TRACE" \
   --device-events "$RUN/cloud.jsonl" --output "$RUN/split.json"
 ```
 
-在四台异构端上部署时，每台运行一个 `edge`，各自指定 `--cuts 4`、`--cuts 8`、`--cuts 16` 或 `--cuts 24`，把 `--cloud` 指向云侧可达地址。回放的四个 `--edge` 地址分别指向对应端。切分点 24 的请求直接排入 B。端进程每十秒发送心跳。云侧租约默认 120 秒，可通过 `--heartbeat-seconds` 和 `--lease-seconds` 调整，租约应长于心跳周期及预期调度抖动。已提交的成员在配对 B 完成后释放页。
+在四台异构端上部署时，每台运行一个 `edge`，各自指定 `--cuts 2`、`--cuts 4`、`--cuts 6` 或 `--cuts 8`，把 `--cloud` 指向云侧可达地址。回放的四个 `--edge` 地址分别指向对应端。切分点 8 的请求直接排入 B。端进程每十秒发送心跳。云侧租约默认 120 秒，可通过 `--heartbeat-seconds` 和 `--lease-seconds` 调整，租约应长于心跳周期及预期调度抖动。已提交的成员在配对 B 完成后释放页。
 
 ## 原生连续组批基线
 

@@ -78,7 +78,9 @@ def test_same_trace_over_tcp_and_native_http(tmp_path, edge_cloud_target, edge_c
     edge = f"tcp://127.0.0.1:{edge_port}"
     uri = f"http://127.0.0.1:{http_port}"
     memory_fraction = "0.9"
-    shared = ["--model", model, "--layout", str(EXAMPLE / "layout.json"),
+    layout_path = EXAMPLE / "layout.json"
+    cuts = json.loads(layout_path.read_text())["cuts"]
+    shared = ["--model", model, "--layout", str(layout_path),
               "--device-memory-utilization", memory_fraction, "--dtype", edge_cloud_dtype]
     trace = EXAMPLE / "arrivals.jsonl"
     events = tmp_path / "cloud.jsonl"
@@ -92,7 +94,7 @@ def test_same_trace_over_tcp_and_native_http(tmp_path, edge_cloud_target, edge_c
             stack.enter_context(service([*CLI, "cloud", *shared, "--bind", cloud,
                                          "--tensor-parallel-size", str(tp),
                                          "--events", str(events)], cloud_cards, tmp_path, "cloud")),
-            stack.enter_context(service([*CLI, "edge", *shared, "--cuts", "4", "8", "16", "24",
+            stack.enter_context(service([*CLI, "edge", *shared, "--cuts", *map(str, cuts),
                                           "--cloud", cloud, "--bind", edge, "--events", str(edge_events)],
                                          cards[:1], tmp_path, "edge")),
         ]
