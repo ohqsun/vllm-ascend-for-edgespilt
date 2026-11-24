@@ -2,6 +2,7 @@
 import pytest
 
 from examples.disaggregated.edge_cloud.trace_analysis.chunk_case import correctness, upload_groups
+from examples.disaggregated.edge_cloud.trace_analysis.chunk_matrix import case_summary
 
 
 def test_group_counts_include_singletons_and_check_coverage():
@@ -27,3 +28,21 @@ def test_reports_actual_generated_token_differences_apart_from_task_score():
     assert result["matching_tokens"] == result["correct_tasks"] == 1
     assert result["differences"] == [{"request": "a", "cut": 2, "first_output_1based": 2,
                                       "mismatches": 1, "split_id": 5, "native_id": 4}]
+
+
+def test_matrix_keeps_the_range_and_mean_of_per_round_percentiles():
+    def round_data(scale):
+        latency = {"p50": scale, "p95": 2*scale, "p99": 3*scale, "max": 4*scale}
+        work = {"ttft_ms": latency, "itl_ms": latency, "prefill_steps": 1}
+        return {"workload_and_client": {"all": {**work, "submission_lateness_ms": latency}, "2": work},
+                "stages": {"forward": {"all": {"calls": 10}, "decode": {"mean_sequences": 3, "max_sequences": 4}}},
+                "cloud_time": {"meter_ms": 1000*scale, "client_window_ms": 1010*scale,
+                               "client_window_internal_gap_ms": 10*scale},
+                "client_output_tokens_per_s": 100, "arrival_within_tolerance": True,
+                "accuracy": {"requests": 1, "matching_requests": 1, "output_tokens": 2,
+                             "matching_tokens": 2, "correct_tasks": 1}}
+
+    result = case_summary([round_data(2), round_data(6)], [2])
+    assert result["metrics"]["cloud_s"]["rounds"] == [2, 6]
+    assert result["by_cut"]["2"]["itl_ms_p95"] == {"mean": 8, "min": 4, "max": 12, "rounds": [4, 12]}
+    assert result["accuracy"]["matching_tokens"] == 4
