@@ -49,7 +49,10 @@
                 }
             }
             lanes.push({type:"curve",title:"端侧 · 等待 KV",data:outstanding(kv),series:1,height:31,description:"已到端进程、尚未取得本会话 KV 配额的请求"});
-            for(const [ri,r] of d.requests.entries()) for(const [si,step] of r.steps.entries()) {
+            if(d.edge_calls) d.edge_calls.forEach((call,idx)=>{
+                add(call.method,{s:call.start,e:call.end,kind:"edge_group",idx,color:colors[call.method],phase:call.phase});
+            });
+            else for(const [ri,r] of d.requests.entries()) for(const [si,step] of r.steps.entries()) {
                 for(const [key,left,right] of [["prefix","prefix_start","prefix_end"],["tail","tail_start","tail_end"]]) {
                     const s=step[cols[left]], e=step[cols[right]];
                     if(s!=null && e!=null) add(key,{s,e,kind:key,ri,si,color:colors[key],phase:step[cols.phase]});
@@ -163,7 +166,14 @@
         absolute(x){return clamp((x-this.left)/this.plotw,0,1)*this.max;}
         time(x){return this.lo+(x-this.left)/this.plotw*(this.hi-this.lo);}
         x(t){return this.left+(t-this.lo)/(this.hi-this.lo)*this.plotw;}
-        setPair(pair){this.pair=pair;this.cache.clear();this.selection=null;this.setView(this.view,true);}
+        setPair(pair,view=this.view){
+            this.pair=pair;this.cache.clear();this.selection=null;this.marked={};this.overKey=null;
+            this.cursor=null;this.drag=null;this.brush=null;this.setView(view,true);
+        }
+        markRequest(backend,ri){
+            if(!this.pair?.[backend]?.requests[ri]||this.marked[backend]===ri)return;
+            this.marked[backend]=ri;this.setView(this.view);
+        }
         setView(view,fit=false){
             this.view=view;if(!this.pair)return;
             this.lanes=[];this.active=view==="both"?["fixed-ab","native"]:[view];
@@ -172,6 +182,13 @@
                 const k=[b,this.ranks,this.wire].join("-");
                 if(!this.cache.has(k))this.cache.set(k,collect(this.pair[b],this.ranks,this.wire));
                 this.lanes.push({type:"header",title:bb(b)+(b==="native"?" · 完整模型":" · 固定 A→B"),height:23},...this.cache.get(k));
+                const ri=this.marked?.[b];
+                if(ri!=null){
+                    const req=this.pair[b].requests[ri];
+                    const entries=req.received.map((t,token)=>({s:t,e:t,kind:"client_token",ri,token,color:"#225cb3"}));
+                    const lane=intervalLane("所选请求 · 收 token",entries,"points");
+                    lane.backend=b;this.lanes.push(lane);
+                }
             }
             if(fit)this.fit();else this.range(this.lo,this.hi);
         }
@@ -223,7 +240,10 @@
                     }
                 } else {
                     const [i0,i1]=visible(l,this.lo,this.hi);
-                    if(i1-i0>Math.max(50,plot/4)){
+                    if(l.type==="points"){
+                        ctx.fillStyle="#225cb3";
+                        for(let j=i0;j<i1;j++)ctx.fillRect(this.x(l.entries[j].s),y+5,1,l.height-10);
+                    } else if(i1-i0>Math.max(50,plot/4)){
                         pixels(ctx,l.entries,i0,i1,this.lo,this.hi,left,plot,y+5,l.height-10,this.phase);
                     } else for(let j=i0;j<i1;j++){const a=l.entries[j];
                         if(a.e<this.lo || (a.phase && this.phase!=="all" && a.phase!==this.phase))continue;
@@ -239,7 +259,7 @@
                 ctx.fillStyle="#1c3943";ctx.fillRect(tx,0,tw,18);ctx.fillStyle="white";ctx.fillText(label,tx+4,9);
             }
             const [ov,ow]=this.context(this.over,48);ov.fillStyle="#3f5e67";ov.fillText("全程导航",5,22);ov.fillStyle="#edf3f1";ov.fillRect(left,5,plot,35);
-            const summaryKey=this.active.join("-")+"-"+this.max+"-"+plot+"-"+this.pair["fixed-ab"].origin_ns;
+            const summaryKey=this.active.map(b=>this.pair[b].origin_ns).join("-")+"-"+this.max+"-"+plot;
             if(this.overKey!==summaryKey){
                 this.overKey=summaryKey;
                 this.overImage=document.createElement("canvas");this.overImage.width=Math.ceil(plot);this.overImage.height=24;

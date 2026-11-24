@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="color-scheme" content="light" />
+        <meta name="theme-color" content="#103c41" />
+        <title>端侧合批实验分析 · Ascend TP4 推理观测台</title>
+        <style>
+            /*__STYLE__*/
+        </style>
+    </head>
+    <body>
+        <header class="mast">
+            <div class="frame navrow">
+                <a class="brand" href="#results"
+                    ><span class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i></span>推理观测台</a
+                >
+                <nav aria-label="报告导航">
+                    <a href="#timeline">实测时间线</a><a href="#request">请求路径</a
+                    ><a href="#optimization">优化与收益</a><a href="#evidence">验证记录</a>
+                </nav>
+                <span class="host">ASCEND 910B2 · TP4</span>
+            </div>
+        </header>
+        <main class="frame">
+            <section id="results" class="hero" aria-labelledby="title">
+                <div class="hero-copy">
+                    <p class="eyeline">
+                        <time datetime="2026-11-24">2026.11.24</time><span>Qwen3-0.6B</span><span>FP16 eager</span>
+                    </p>
+                    <h1 id="title">端侧合批实验分析</h1>
+                    <p class="lead">
+                        四个切分入口共用一张端卡，四张云卡执行固定
+                        A→B。比较端侧逐条、仅合前缀、仅合末层、两者合批与原生连续组批。
+                    </p>
+                    <div class="hero-value">
+                        <strong id="saving">—</strong
+                        ><span>累计云执行时间降幅<br /><small>相对端侧逐条</small></span>
+                    </div>
+                    <p id="headline" class="headline"></p>
+                </div>
+                <div class="hero-chart">
+                    <div class="chart-top">
+                        <h2>累计云执行时间</h2>
+                        <span>有效三轮均值 · 秒</span>
+                    </div>
+                    <div id="cloudBars" class="cost-bars"></div>
+                    <div class="legend">
+                        <span><i style="--sw:#17958d"></i>A1–A3</span><span><i style="--sw:#154e54"></i>B</span
+                        ><span><i style="--sw:#72649a"></i>原生前向与采样</span>
+                    </div>
+                </div>
+            </section>
+
+            <section id="timeline" class="section">
+                <div class="section-head">
+                    <div>
+                        <h2>实测执行时间线</h2>
+                        <p>
+                            每轮以首次实际提交为
+                            0。拖动全程导航框选时间，在泳道中拖动平移或滚轮缩放。点事件查看参与请求。
+                        </p>
+                    </div>
+                </div>
+                <div class="instrument">
+                    <div class="controls primary-controls">
+                        <label>执行配置<select id="case"></select></label
+                        ><label>真实回放<select id="round"></select></label>
+                        <label class="tick"><input type="checkbox" id="compare" />并列原生参照</label>
+                    </div>
+                    <div id="runStats" class="run-stats"></div>
+                    <div class="plot-toolbar">
+                        <div class="controls">
+                            <button id="fit">全程</button><button id="zoomin" aria-label="放大时间轴">放大</button
+                            ><button id="zoomout" aria-label="缩小时间轴">缩小</button>
+                            <label class="inline"
+                                >阶段<select id="phase">
+                                    <option value="all">全部</option>
+                                    <option value="prefill">纯 prefill</option>
+                                    <option value="decode">纯 decode</option>
+                                    <option value="mixed">混合批</option>
+                                </select></label
+                            >
+                            <label class="tick"><input type="checkbox" id="ranks" />四个 rank</label
+                            ><label class="tick"><input type="checkbox" id="wire" />TCP 收发块</label>
+                        </div>
+                        <output id="range" aria-label="当前时间范围"></output>
+                    </div>
+                    <div class="plot">
+                        <canvas id="overview" aria-label="全程导航，拖动框选区间"></canvas
+                        ><canvas
+                            id="tracks"
+                            tabindex="0"
+                            aria-label="设备、网络与排队泳道。方向键平移，加减键缩放，Home 键返回全程"
+                        ></canvas>
+                    </div>
+                    <p id="loading" role="status" aria-live="polite"></p>
+                    <div class="plot-foot">
+                        <div id="trackLegend" class="legend"></div>
+                        <span>远景颜色深浅表示像素内的实测时间覆盖</span>
+                    </div>
+                    <div class="jump-controls">
+                        <span>定位事件</span><button id="cycle">纯 decode 批</button
+                        ><button id="edgeGroup">端侧合批</button><button id="gap">最大云空泡</button
+                        ><button id="longItl">最长 ITL</button>
+                    </div>
+                </div>
+                <div class="detail-grid">
+                    <article class="card" id="detail" aria-label="所选事件详情"></article>
+                    <article class="card">
+                        <h3>本轮云空泡</h3>
+                        <div id="gapSummary"></div>
+                        <div id="gapList"></div>
+                        <p class="note">
+                            空泡取客户端窗口内云 TP4
+                            设备区间并集的补集。下表只列首末设备动作之间的内部空泡，邻接时段的
+                            CPU、端卡、就绪队列可能同时活跃。
+                        </p>
+                    </article>
+                </div>
+            </section>
+
+            <section id="request" class="section">
+                <div class="section-head">
+                    <div>
+                        <h2>单请求与 token 路径</h2>
+                        <p>
+                            选择任意一条请求，沿 KV
+                            准入、端侧计算、上传、云入队、层段执行和回传追踪到客户端。点击瀑布条可在上方时间线定位。
+                        </p>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="request-switch">
+                        <span id="requestSource"></span
+                        ><label class="inline"
+                            >定位入口<select id="entry">
+                                <option value="">选择切分点</option>
+                            </select></label
+                        >
+                    </div>
+                    <div id="requestRoot"></div>
+                </div>
+            </section>
+
+            <section id="optimization" class="section">
+                <div class="section-head">
+                    <div>
+                        <h2>优化实现与收益</h2>
+                        <p>
+                            云侧收包上限 16、prefill 切块上限 24
+                            在四种分段配置中保持相同。下列变化来自端侧前缀和末层的独立开关。
+                        </p>
+                    </div>
+                </div>
+                <div class="opt-grid">
+                    <article class="card">
+                        <h3>同切分点前缀合批</h3>
+                        <p>
+                            取串行端卡队列中最早的就绪工作，将相同切分点的请求拼成一次调用。每个会话沿用自己的位置、分页
+                            KV 和行边界，计算后将激活拆回各会话。
+                        </p>
+                        <div class="opt-result" id="prefixResult"></div>
+                    </article>
+                    <article class="card">
+                        <h3>共享端卡末层合批</h3>
+                        <p>
+                            把已返回的 hidden 与 residual 按请求拼接，共同执行最后一层。只在需要输出的行计算
+                            logits，采样沿用每个请求各自的设置。
+                        </p>
+                        <div class="opt-result" id="tailResult"></div>
+                    </article>
+                    <article class="card">
+                        <h3>前缀与末层同时合批</h3>
+                        <p>
+                            两个开关分别限制每次接纳的请求数。每批还受 token
+                            预算约束，直接处理已经就绪的成员。端卡仍串行执行，单请求继续遵守自回归顺序。
+                        </p>
+                        <div class="opt-result" id="bothResult"></div>
+                    </article>
+                </div>
+                <article class="card space">
+                    <details id="sourceDetail">
+                        <summary>查看实际跑在端卡上的实现代码</summary>
+                        <div class="controls source-tools">
+                            <label>实现位置<select id="whichCode"></select></label
+                            ><button id="saveCode" type="button">下载此完整模块</button>
+                        </div>
+                        <p id="sourceRef" class="note"></p>
+                        <pre class="source-view"><code id="sourceExcerpt"></code></pre>
+                    </details>
+                </article>
+                <article class="card space">
+                    <h3>六种配置的实测对照</h3>
+                    <p class="note">
+                        每格是三个有效回放的均值。TTFT 和 ITL 先逐轮取 P95。分段的批数统计
+                        B，原生的批数统计完整模型。
+                    </p>
+                    <div id="matrix"></div>
+                </article>
+                <div class="analysis-grid">
+                    <article class="card">
+                        <h3>云时间省在哪一段</h3>
+                        <div id="stageCost"></div>
+                    </article>
+                    <article class="card">
+                        <h3>客户端到达与云入口就绪</h3>
+                        <div id="readiness"></div>
+                    </article>
+                </div>
+                <article class="card space">
+                    <h3>端卡调用与设备空泡</h3>
+                    <p class="note">
+                        端卡按实际 RPC 起止计一次，包含主机交接和同步。它可与云计算重叠。排队列是每个 decode
+                        步的均值。
+                    </p>
+                    <div id="edgeCost"></div>
+                </article>
+                <article class="card space">
+                    <h3>四个入口的时延</h3>
+                    <p class="note">
+                        每格为 TTFT P95（秒） / ITL P95（毫秒）。每入口每轮 16 条请求，TTFT 的最近秩 P95
+                        等于该入口该轮最慢请求。
+                    </p>
+                    <div id="cuts"></div>
+                </article>
+            </section>
+
+            <section id="evidence" class="section">
+                <div class="section-head">
+                    <div>
+                        <h2>实验设置与验证记录</h2>
+                        <p>
+                            所有时间线来自设备、端云进程、TCP
+                            转发器和客户端的原始事件。汇总与单轮数据采用各自的统计范围。
+                        </p>
+                    </div>
+                </div>
+                <div class="analysis-grid">
+                    <article class="card">
+                        <h3>执行拓扑</h3>
+                        <div class="topology">
+                            <b>端 NPU 0</b><span>TCP · 单向 10 ms</span><b>云 NPU 4–7 · HCCL TP4</b>
+                        </div>
+                        <p>
+                            64 条请求均衡分布在切分点 2、4、6、8，各输入 128、输出 128 个 token。以 40 请求/秒回放
+                            16 波有限突发，首末计划提交间隔 1.506 秒。原生完整模型在相同四张云卡上连续组批。
+                        </p>
+                        <p>
+                            A1、A2、A3、B 的 token 容量依次为 16、32、48、64，序列容量为
+                            4、8、12、16。第四入口（切分点 8）积压时在 B 中预留 4 个 token。每条 A 链后执行一次
+                            B，端侧最后一层按需采样。
+                        </p>
+                    </article>
+                    <article class="card">
+                        <h3>观测边界与正确性</h3>
+                        <div id="validation"></div>
+                    </article>
+                </div>
+                <article class="card space">
+                    <h3>到达偏差与选样</h3>
+                    <p>
+                        每个配置按采集顺序取最先满足提交偏差 P95 ≤ 10 ms 且最大值 ≤ 50 ms
+                        的三轮。合格但多出的轮次和超限轮次均保留在下表。
+                    </p>
+                    <div id="attempts"></div>
+                </article>
+                <article class="card space">
+                    <h3>导出与复现</h3>
+                    <p>
+                        导出包含各配置逐轮云时间、入口时延、到达判定及独立复核结果。页面内嵌 18
+                        条详细回放，可离线切换。
+                    </p>
+                    <div class="controls" id="downloads"></div>
+                    <div class="method-code">
+                        <code>--edge-prefix-batch 16 --edge-tail-batch 16</code
+                        ><span>两项可独立设为 1 或 16，本次对照默认逐条的值为 1。</span>
+                    </div>
+                    <p class="note" id="versions"></p>
+                </article>
+            </section>
+        </main>
+        <footer class="frame">Ascend TP4 · Qwen3-0.6B · 2026-11-24</footer>
+        <script type="application/json" id="reportData">
+            __METADATA__
+        </script>
+        <!--__TRACES__-->
+        <script>
+            /*__TIMELINE__*/
+        </script>
+        <script>
+            /*__REQUEST__*/
+        </script>
+        <script>
+            /*__SUMMARY__*/
+        </script>
+        <script>
+            /*__APP__*/
+        </script>
+    </body>
+</html>
