@@ -122,6 +122,12 @@ python -m pytest -q tests/e2e/edge_cloud --edge-cloud-model "$MODEL" \
 
 数值用例使用独立完整的 Transformers FP32 Qwen3 作为参照，覆盖所有切分点、混合 prefill/decode、跨第 128 个 token 的 KV 读写、图命中和 eager 回退。服务用例通过端云 TCP 和原生 HTTP 发送相同 trace，检查贪心 token 和计时日志的完整性。指定图的数值用例要求在目标环境实际发生回放。
 
-服务用例在每个后端启动后连续回放两次相同轨迹。`first-*.json` 保留首轮观测，`split.json`、`native.json` 和 `comparison.json` 保留第二轮。两轮使用独立的请求 ID，共享同一服务进程；核对每轮的输出 token 和设备事件时按 ID 选取本轮工作量。
+服务用例在每个后端启动后连续回放两次相同轨迹。`first-*.json` 保留首轮观测，`split.json`、`native.json` 和 `comparison.json` 保留第二轮。两轮使用独立的请求 ID，共享同一服务进程。核对每轮的输出 token 和设备事件时按 ID 选取本轮工作量。
 
 验收默认使用 BF16。传入 `--edge-cloud-dtype float16` 可用 FP16 重跑相同测试，两边服务使用相同精度。数值用例的 `accuracy.json` 保留 15 个输出位置的误差、贪心 token 和 B 的各 rank 执行模式。两种精度都对同一份 FP32 参照执行逐元素检查（`rtol=0.04`、`atol=0.35`）。
+
+### 910B2 五卡实测
+
+2026-11-24 在端侧单卡、云侧固定 TP4 的配置上测试了提交 `976e9f8`，使用 CANN 9.1.0、torch-npu 2.10.0.post4 和 Qwen3-0.6B。FP16 的 eager、ACL Graph 和实际 TCP/HTTP 用例均通过。BF16 的正式服务对照逐 token 一致，纯 decode 步在四个 rank 上实际回放了 B 图，逐元素 FP32 对照仍有超差。
+
+同一示例轨迹的热态轮每种精度各完成四条请求、20 个输出 token。BF16 的固定 A→B 云侧设备时间为 721.41 ms，原生 TP4 为 633.48 ms。FP16 分别为 673.15 ms 和 638.09 ms。两种精度均出现 43 个分段动作和 8 个原生批次。每个入口只有一个请求，轨迹未设置时延预算。
