@@ -16,6 +16,8 @@ def pytest_addoption(parser):
                     help="Serving precision for both the split path and native baseline")
     group.addoption("--edge-cloud-network-experiment", action="store_true",
                     help="Run the four-edge network and offered-load benchmark")
+    group.addoption("--edge-cloud-128-timeline", action="store_true",
+                    help="Measure one 40 request/s trace per delay with 128 input and 128 output tokens")
     group.addoption("--edge-cloud-one-way-ms", type=float, default=10.0,
                     help="Added delay in each direction for the nonzero-delay benchmark condition")
     group.addoption("--edge-cloud-repeats", type=int, default=3,

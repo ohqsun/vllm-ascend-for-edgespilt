@@ -50,60 +50,72 @@ def account_trial(paths, offsets, result, directory):
             time.sleep(.1)
 
 
-def replay_in_thread(args):
+def replay_in_thread(args, timeout):
     # The client and the link have separate event loops. A stalled service
     # cannot leave the benchmark waiting forever for a final token.
-    return asyncio.run(asyncio.wait_for(run_trace(args), timeout=300))
+    return asyncio.run(asyncio.wait_for(run_trace(args), timeout=timeout))
 
 
-async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
-                  traces, expected, tokenizer, delay, repeats):
+def trial_order(traces, delay, repeats, timeline):
+    if timeline:
+        yield "warmup", traces["warmup"], 0.0
+        for one_way in (delay, 0.0):
+            yield f"40rps-d{one_way:g}-r1", traces["40rps"], one_way
+        return
     conditions = [("4rps", 0.0), ("40rps", delay), ("4rps", delay), ("40rps", 0.0)]
     for repeat in range(repeats + 1):
         offset = repeat % len(conditions)
         for rate, one_way in conditions[offset:] + conditions[:offset]:
-            name = f"{rate}-d{one_way:g}-r{repeat}"
-            directory = root / "trials" / backend / name
-            directory.mkdir(parents=True)
-            offsets = [p.stat().st_size for p in event_paths]
-            args = Namespace(backend=backend, trace=traces[rate], model="qwen-network",
-                             edge=[f"edge{i}={edge_addr}" for i in range(1, 5)],
-                             native_url=f"http://127.0.0.1:{link_port}/v1")
-            link = DelayLink(target_port, one_way, link_port)
-            print(f"START {backend} {name}", flush=True)
-            # Large vLLM/PyTorch object graphs live in the test process. A
-            # cyclic collection holds the GIL for both the client and relay.
-            gc.collect()
-            was_enabled = gc.isenabled()
-            gc.disable()
-            try:
-                async with link:
-                    result = await asyncio.to_thread(replay_in_thread, args)
-            finally:
-                if was_enabled:
-                    gc.enable()
-                save(directory / "link.json", link.report())
-            rows = result["requests"]
-            assert len(rows) == len(expected) and {r["request"] for r in rows} == set(expected)
-            for row, output in zip(rows, tokenizer.batch_decode([r["tokens"] for r in rows],
-                                                                skip_special_tokens=True), strict=True):
-                assert len(row["tokens"]) == OUTPUT_TOKENS
-                match = re.match(r"\s*([+-]?\d+)\b", output)
-                row["text"] = output
-                row["expected_integer"] = expected[row["request"]]
-                row["first_integer"] = int(match[1]) if match else None
-            save(directory / "result.json", result)
-            result["device"] = account_trial(event_paths, offsets, result, directory)
-            save(directory / "result.json", result)
-            report = link.report()
-            assert not report["errors"] and report["connections"]
-            for direction in ("upload", "download"):
-                assert report[direction]["bytes"] > 0 and report[direction]["min_ms"] >= one_way
-            print(f"DONE {backend} {name} cloud_ms={result['device']['cloud_npu_ms']:.2f}", flush=True)
+            yield f"{rate}-d{one_way:g}-r{repeat}", traces[rate], one_way
+
+
+async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
+                  traces, expected, tokenizer, delay, repeats, timeline, output_tokens):
+    for name, trace, one_way in trial_order(traces, delay, repeats, timeline):
+        directory = root / "trials" / backend / name
+        directory.mkdir(parents=True)
+        offsets = [p.stat().st_size for p in event_paths]
+        args = Namespace(backend=backend, trace=trace, model="qwen-network",
+                         edge=[f"edge{i}={edge_addr}" for i in range(1, 5)],
+                         native_url=f"http://127.0.0.1:{link_port}/v1")
+        link = DelayLink(target_port, one_way, link_port,
+                         trace_path=directory / "link-chunks.jsonl" if timeline else None)
+        print(f"START {backend} {name}", flush=True)
+        # Large vLLM/PyTorch object graphs live in the test process. A
+        # cyclic collection holds the GIL for both the client and relay.
+        gc.collect()
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            async with link:
+                result = await asyncio.to_thread(replay_in_thread, args, 1800 if timeline else 300)
+        finally:
+            if was_enabled:
+                gc.enable()
+            save(directory / "link.json", link.report())
+        rows = result["requests"]
+        ids = {json.loads(line)["request"] for line in trace.read_bytes().splitlines()}
+        assert len(rows) == len(ids) and {r["request"] for r in rows} == ids
+        for row, output in zip(rows, tokenizer.batch_decode([r["tokens"] for r in rows],
+                                                            skip_special_tokens=True), strict=True):
+            assert len(row["tokens"]) == output_tokens
+            match = re.match(r"\s*([+-]?\d+)\b", output)
+            row["text"] = output
+            row["expected_integer"] = expected[row["request"]]
+            row["first_integer"] = int(match[1]) if match else None
+        save(directory / "result.json", result)
+        result["device"] = account_trial(event_paths, offsets, result, directory)
+        save(directory / "result.json", result)
+        report = link.report()
+        assert not report["errors"] and report["connections"]
+        for direction in ("upload", "download"):
+            assert report[direction]["bytes"] > 0 and report[direction]["min_ms"] >= one_way
+        print(f"DONE {backend} {name} cloud_ms={result['device']['cloud_npu_ms']:.2f}", flush=True)
 
 
 def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, edge_cloud_dtype, tp):
-    if not pytestconfig.getoption("--edge-cloud-network-experiment"):
+    timeline = pytestconfig.getoption("--edge-cloud-128-timeline")
+    if not (timeline or pytestconfig.getoption("--edge-cloud-network-experiment")):
         pytest.skip("enable --edge-cloud-network-experiment for the multi-trace benchmark")
     from transformers import AutoTokenizer
 
@@ -116,12 +128,19 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     layout = json.loads(layout_path.read_bytes())
     assert layout["cuts"] == [2, 4, 6, 8]
     tokenizer = AutoTokenizer.from_pretrained(model, local_files_only=True)
-    traces, expected = write_traces(tmp_path, tokenizer, layout["cuts"])
+    output_tokens = 128 if timeline else OUTPUT_TOKENS
+    traces, expected = write_traces(tmp_path, tokenizer, layout["cuts"], prompt_tokens=128 if timeline else None,
+                                   output_tokens=output_tokens, rates=["40rps"] if timeline else None)
     save(tmp_path / "design.json", {"dtype": edge_cloud_dtype, "tp": tp, "layout": layout,
-                                    "delays_ms": [0, delay], "repeats": repeats, "warmup_round": 0,
+                                    "delays_ms": [0, delay], "repeats": 1 if timeline else repeats, "warmup_round": "warmup" if timeline else 0,
+                                    "input_tokens_per_request": 128 if timeline else None,
+                                    "output_tokens_per_request": output_tokens,
                                     "arrival_tolerance_ms": ARRIVAL_TOLERANCE_MS,
                                     "rates": list(traces), "visible_cards": cards[:1 + tp],
                                     "model": model, "memory_fraction": .9})
+    if timeline:
+        traces["warmup"] = tmp_path / "warmup.jsonl"
+        traces["warmup"].write_bytes(b"".join(traces["40rps"].read_bytes().splitlines(keepends=True)[:4]))
     cloud_port, edge_port, native_port, link_port = ports(4)
     cloud = f"tcp://127.0.0.1:{cloud_port}"
     edge = f"tcp://127.0.0.1:{edge_port}"
@@ -141,7 +160,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
         ]
         wait_until(lambda: all(f.exists() and f.stat().st_size for f in (events, edge_events)), services)
         asyncio.run(measure("fixed-ab", cloud_port, link_port, edge, [events], tmp_path,
-                            traces, expected, tokenizer, delay, repeats))
+                            traces, expected, tokenizer, delay, repeats, timeline, output_tokens))
 
     ranks = tmp_path / "ranks"
     native_events = [ranks / f"rank-{i}.jsonl" for i in range(tp)]
@@ -162,7 +181,21 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     with service(cmd, cloud_cards, tmp_path, "native") as server:
         wait_until(healthy, [server])
         asyncio.run(measure("native", native_port, link_port, edge, native_events, tmp_path,
-                            traces, expected, tokenizer, delay, repeats))
+                            traces, expected, tokenizer, delay, repeats, timeline, output_tokens))
+    if timeline:
+        from examples.disaggregated.edge_cloud.network_summary import paired_round
+
+        comparisons = {}
+        for one_way in (delay, 0.0):
+            name = f"40rps-d{one_way:g}-r1"
+            split, native = (json.loads((tmp_path / "trials" / backend / name / "result.json").read_bytes())
+                             for backend in ("fixed-ab", "native"))
+            comparisons[name] = paired_round(split, native, tp)
+        save(tmp_path / "comparisons.json", comparisons)
+        for result in comparisons.values():
+            for backend in ("split", "native"):
+                assert all(result[backend + "_lateness_ms"][p] <= limit for p, limit in ARRIVAL_TOLERANCE_MS.items())
+        return
     from examples.disaggregated.edge_cloud.network_summary import summarize
 
     summary = summarize(tmp_path)
