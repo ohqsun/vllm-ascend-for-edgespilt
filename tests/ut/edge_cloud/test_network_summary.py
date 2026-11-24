@@ -60,6 +60,7 @@ def test_warmup_exclusion_trace_identity_and_token_comparison(tmp_path):
     assert condition["split"]["edge_queue_ms"]["tail"]["p95"] == 1
     assert condition["rounds"][1]["token_mismatch_requests"] == ["one"]
     assert condition["rounds"][0]["all_split_slos_met"] is None
+    assert condition["rounds"][0]["native_lateness_ms"]["max"] == 0
     trace.write_bytes(b"changed")
     with pytest.raises(ValueError, match="arrival trace changed"):
         summarize(tmp_path)

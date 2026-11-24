@@ -15,6 +15,10 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def submission_lateness(rows):
+    return distribution([(r["submitted_ns"] - r["scheduled_ns"]) / 1e6 for r in rows])
+
+
 def edge_queue_times(path):
     pending = {}
     waits = defaultdict(lambda: {"prefix": [], "tail": []})
@@ -52,7 +56,7 @@ def summarize_backend(results, links, cuts):
         "cloud_ms_per_trace": mean(d["cloud_npu_ms"] for d in devices),
         "actions_per_trace": mean(d["actions"] for d in devices),
         "wall_s_per_trace": mean(wall_s), "output_tokens_per_s": sum(lengths) / sum(wall_s),
-        "submission_lateness_ms": distribution([(r["submitted_ns"] - r["scheduled_ns"]) / 1e6 for r in rows]),
+        "submission_lateness_ms": submission_lateness(rows),
     }
     wire = {"connections": sum(link["connections"] for link in links),
             "resets": sum(link["resets"] for link in links),
@@ -103,6 +107,8 @@ def paired_round(split, native, tp):
         "split_ms": split_device["cloud_npu_ms"], "native_ms": native_device["cloud_npu_ms"],
         "split_actions": split_device["actions"], "native_batches": native_device["actions"],
         "matching_tokens": matches, "matching_requests": len(native_ids) - len(paired["token_mismatch_requests"]),
+        "split_lateness_ms": submission_lateness(split["requests"]),
+        "native_lateness_ms": submission_lateness(native["requests"]),
         **paired,
     }
 

@@ -2,6 +2,7 @@
 """Paired TP experiment with an independent, bidirectional edge-to-cloud delay."""
 
 import asyncio
+import gc
 import json
 import math
 import re
@@ -18,6 +19,9 @@ from examples.disaggregated.edge_cloud.network_workload import OUTPUT_TOKENS, wr
 from vllm_ascend.edge_cloud.replay import device_accounting, run_trace
 
 from .test_tcp_baseline import CLI, EXAMPLE, ports, service, wait_until
+
+
+ARRIVAL_TOLERANCE_MS = {"p95": 10, "max": 50}
 
 
 def save(path, data):
@@ -67,10 +71,17 @@ async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
                              native_url=f"http://127.0.0.1:{link_port}/v1")
             link = DelayLink(target_port, one_way, link_port)
             print(f"START {backend} {name}", flush=True)
+            # Large vLLM/PyTorch object graphs live in the test process. A
+            # cyclic collection holds the GIL for both the client and relay.
+            gc.collect()
+            was_enabled = gc.isenabled()
+            gc.disable()
             try:
                 async with link:
                     result = await asyncio.to_thread(replay_in_thread, args)
             finally:
+                if was_enabled:
+                    gc.enable()
                 save(directory / "link.json", link.report())
             rows = result["requests"]
             assert len(rows) == len(expected) and {r["request"] for r in rows} == set(expected)
@@ -108,6 +119,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     traces, expected = write_traces(tmp_path, tokenizer, layout["cuts"])
     save(tmp_path / "design.json", {"dtype": edge_cloud_dtype, "tp": tp, "layout": layout,
                                     "delays_ms": [0, delay], "repeats": repeats, "warmup_round": 0,
+                                    "arrival_tolerance_ms": ARRIVAL_TOLERANCE_MS,
                                     "rates": list(traces), "visible_cards": cards[:1 + tp],
                                     "model": model, "memory_fraction": .9})
     cloud_port, edge_port, native_port, link_port = ports(4)
@@ -155,3 +167,8 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
 
     summary = summarize(tmp_path)
     assert len(summary["conditions"]) == 4
+    late = [(key, r["repeat"], backend, r[backend + "_lateness_ms"])
+            for key, condition in summary["conditions"].items() for r in condition["rounds"]
+            for backend in ("split", "native")
+            if any(r[backend + "_lateness_ms"][p] > limit for p, limit in ARRIVAL_TOLERANCE_MS.items())]
+    assert not late, late
