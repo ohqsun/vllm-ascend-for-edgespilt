@@ -61,6 +61,7 @@ class Cloud:
         if ingress > self.memory:
             raise ValueError("session activation exceeds per-rank memory budget")
         self.waiting[msg.request] = Admission(peer, msg, ingress)
+        self.observe("cloud_open", request=msg.request, ns=time.monotonic_ns())
 
     def admit(self, sock):
         used = sum(s.ingress_bytes for s in self.sessions.values())
@@ -74,6 +75,7 @@ class Cloud:
                 self.history_ready[request] = time.monotonic_ns()
                 used += admission.ingress_bytes
                 sock.send_multipart([admission.peer, *pack(Message("accepted", request))])
+                self.observe("cloud_admitted", request=request, ns=time.monotonic_ns())
 
     def release(self, request):
         self.engine.rpc("drop_input", request)

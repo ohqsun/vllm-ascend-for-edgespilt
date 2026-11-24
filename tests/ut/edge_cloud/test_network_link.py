@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import json
 import time
 
 import pytest
@@ -14,7 +15,7 @@ def test_invalid_link_delay(delay):
 
 
 @pytest.mark.parametrize("delay", [0, 10])
-def test_bidirectional_delay_payload_and_half_close(delay):
+def test_bidirectional_delay_payload_and_half_close(delay, tmp_path):
     async def check():
         async def echo(reader, writer):
             body = await reader.read()
@@ -24,7 +25,8 @@ def test_bidirectional_delay_payload_and_half_close(delay):
             await writer.wait_closed()
 
         async with await asyncio.start_server(echo, "127.0.0.1", 0) as server:
-            async with DelayLink(server.sockets[0].getsockname()[1], delay) as link:
+            trace = tmp_path / "chunks.jsonl"
+            async with DelayLink(server.sockets[0].getsockname()[1], delay, trace_path=trace) as link:
                 data = bytes(range(251)) * 1100
                 reader, writer = await asyncio.open_connection("127.0.0.1", link.port)
                 start = time.monotonic_ns()
@@ -36,7 +38,11 @@ def test_bidirectional_delay_payload_and_half_close(delay):
                 writer.close()
                 await writer.wait_closed()
             report = link.report()
+            chunks = [json.loads(line) for line in trace.read_text().splitlines()]
             for direction in ("upload", "download"):
+                recorded = [r for r in chunks if r["direction"] == direction]
+                assert sum(r["bytes"] for r in recorded) == len(data)
+                assert all(r["write_ns"] - r["read_ns"] >= delay * 1e6 for r in recorded)
                 assert report[direction]["bytes"] == len(data)
                 assert report[direction]["chunks"] > 1
                 assert report[direction]["min_ms"] >= delay

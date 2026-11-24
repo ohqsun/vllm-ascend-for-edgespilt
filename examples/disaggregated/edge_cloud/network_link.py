@@ -45,7 +45,7 @@ async def together(*coroutines):
 class DelayLink:
     """One fixed propagation delay per direction, with independent TCP flows."""
 
-    def __init__(self, target_port, one_way_ms, listen_port=0):
+    def __init__(self, target_port, one_way_ms, listen_port=0, trace_path=None):
         if not math.isfinite(one_way_ms) or one_way_ms < 0:
             raise ValueError("one-way delay must be finite and non-negative")
         self.target_port = target_port
@@ -55,6 +55,8 @@ class DelayLink:
         self.connections = self.resets = self.forced_closes = 0
         self.tasks = set()
         self.errors = []
+        self.trace_path = trace_path
+        self.chunks = [] if trace_path is not None else None
 
     async def __aenter__(self):
         self.server = await asyncio.start_server(self.accept, "127.0.0.1", self.listen_port)
@@ -70,13 +72,19 @@ class DelayLink:
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+        if self.chunks is not None:
+            # Flush after the replay so serialization stays outside the timed path.
+            with self.trace_path.open("x", encoding="utf-8") as trace:
+                for conn, direction, size, start, end in self.chunks:
+                    trace.write(json.dumps(dict(connection=conn, direction=direction, bytes=size,
+                                                read_ns=start, write_ns=end)) + "\n")
 
     def accept(self, reader, writer):
         task = asyncio.create_task(self.connection(reader, writer))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
-    async def forward(self, source, destination, stats):
+    async def forward(self, source, destination, stats, connection, direction):
         # Timestamp on ingress. Reading the next chunk overlaps the current
         # propagation delay so a stream is not rate-limited to one chunk per RTT.
         queue = asyncio.Queue(maxsize=32)
@@ -99,7 +107,10 @@ class DelayLink:
                     await destination.drain()
                     return
                 destination.write(data)
-                stats.record(len(data), time.monotonic_ns() - received)
+                sent = time.monotonic_ns()
+                stats.record(len(data), sent - received)
+                if self.chunks is not None:
+                    self.chunks.append((connection, direction, len(data), received, sent))
                 await destination.drain()
 
         await together(read(), write())
@@ -109,8 +120,9 @@ class DelayLink:
         try:
             target, to_target = await asyncio.open_connection("127.0.0.1", self.target_port)
             self.connections += 1
-            await together(self.forward(client, to_target, self.upload),
-                           self.forward(target, to_client, self.download))
+            connection = self.connections
+            await together(self.forward(client, to_target, self.upload, connection, "upload"),
+                           self.forward(target, to_client, self.download, connection, "download"))
         except (ConnectionResetError, BrokenPipeError):
             self.resets += 1
         except Exception as exc:

@@ -66,6 +66,7 @@ class Edge:
 
     async def generate(self, ctx, frontend, peer, req):
         r = req.request
+        self.observe("edge_received", request=r, ns=time.monotonic_ns())
         entry = self.layout.cuts.index(req.cut)
         if entry not in self.entries:
             raise ValueError("cut is not hosted by this edge")
@@ -113,17 +114,20 @@ class Edge:
             async with self.cond:
                 await self.cond.wait_for(lambda: self.ledger.open(r, entry, length, path))
                 claimed = True
+                self.observe("edge_kv_admitted", request=r, ns=time.monotonic_ns())
             pulse = asyncio.create_task(heartbeat())
             opened = True
             accepted, _ = await exchange(Message("open", r, model_key=self.key,
                                                  entry=entry, length=length))
             if accepted.kind != "accepted":
                 raise ValueError("missing cloud session admission")
+            self.observe("edge_session_accepted", request=r, ns=time.monotonic_ns())
             cap = min(self.chunk or self.layout.tokens[entry], self.layout.tokens[entry])
             for unit, ids in steps(req, entry, cap):
                 token = await run_step(unit, ids)
             for index in range(req.max_tokens):
                 await frontend.send_multipart([peer, *pack(Message("token", r, token=token))])
+                self.observe("edge_token_sent", request=r, index=index, ns=time.monotonic_ns())
                 if index + 1 == req.max_tokens or (not req.ignore_eos and token in self.eos):
                     break
                 unit = Work(r, unit.step + 1, entry, unit.end, 1, "decode", True)
