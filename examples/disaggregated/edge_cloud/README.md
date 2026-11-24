@@ -121,3 +121,7 @@ python -m pytest -q tests/e2e/edge_cloud --edge-cloud-model "$MODEL" \
 若容器把物理卡 `0,4,5,6,7` 映射为逻辑卡 `0,1,2,3,4`，上述命令使用 `--edge-cloud-devices 0,1,2,3,4`。原生 HTTP 基线复用该组的后四张卡。
 
 数值用例使用独立完整的 Transformers FP32 Qwen3 作为参照，覆盖所有切分点、混合 prefill/decode、跨第 128 个 token 的 KV 读写、图命中和 eager 回退。服务用例通过端云 TCP 和原生 HTTP 发送相同 trace，检查贪心 token 和计时日志的完整性。指定图的数值用例要求在目标环境实际发生回放。
+
+服务用例在每个后端启动后连续回放两次相同轨迹。`first-*.json` 保留首轮观测，`split.json`、`native.json` 和 `comparison.json` 保留第二轮。两轮使用独立的请求 ID，共享同一服务进程；核对每轮的输出 token 和设备事件时按 ID 选取本轮工作量。
+
+验收默认使用 BF16。传入 `--edge-cloud-dtype float16` 可用 FP16 重跑相同测试，两边服务使用相同精度。数值用例的 `accuracy.json` 保留 15 个输出位置的误差、贪心 token 和 B 的各 rank 执行模式。两种精度都对同一份 FP32 参照执行逐元素检查（`rtol=0.04`、`atol=0.35`）。
