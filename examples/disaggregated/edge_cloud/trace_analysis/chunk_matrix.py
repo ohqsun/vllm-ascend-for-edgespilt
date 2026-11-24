@@ -36,6 +36,7 @@ def metrics(row):
     if split:
         times = row["step_path_ms"]["decode"]
         groups = row["upload_groups"]
+        edge = row["edge_host_worker"]
         values.update(
             a_s=sum(row["stages"][s]["all"]["ms"] for s in ("A1", "A2", "A3")) / 1000,
             b_s=stage["all"]["ms"] / 1000,
@@ -48,8 +49,8 @@ def metrics(row):
             upload_rpcs=groups["calls"],
             units_per_upload_rpc=groups["size"]["mean"],
             grouped_upload_pct=100*groups["units_in_multi_request_calls"]/groups["work_units"],
-            edge_prefix_s=row["edge_host_worker"]["prefix_rpc_sum_ms"]/1000,
-            edge_tail_s=row["edge_host_worker"]["tail_rpc_sum_ms"]/1000,
+            edge_prefix_s=edge.get("prefix_rpc_union_ms", edge["prefix_rpc_sum_ms"])/1000,
+            edge_tail_s=edge.get("tail_rpc_union_ms", edge["tail_rpc_sum_ms"])/1000,
         )
     return values
 

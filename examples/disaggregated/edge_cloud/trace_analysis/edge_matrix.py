@@ -8,6 +8,11 @@ from pathlib import Path
 from .chunk_matrix import case_summary, distribution
 
 
+def check_rpc_time(worker, groups, part):
+    if abs(worker[part + "_rpc_union_ms"] - groups["rpc_ms"]) > 1e-4:
+        raise ValueError(f"{part} host intervals do not match the timed edge calls")
+
+
 def choose_rounds(runs, required):
     chosen, attempts = [], []
     for source, rows in runs:
@@ -65,6 +70,8 @@ def compare(directory, qualified=False):
             for method in ("edge_prefix", "edge_tail"):
                 groups = [r["edge_groups"][method] for r in rounds]
                 part = method.removeprefix("edge_")
+                for r, group in zip(rounds, groups, strict=True):
+                    check_rpc_time(r["edge_host_worker"], group, part)
                 queue_key = f"{part}_queue_to_{part}_start"
                 for label, values in (("calls", [g["calls"] for g in groups]),
                                       ("size", [g["size"]["mean"] for g in groups]),

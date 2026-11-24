@@ -2,7 +2,7 @@
 import pytest
 
 from examples.disaggregated.edge_cloud.trace_analysis.edge_groups import audit_edge_calls
-from examples.disaggregated.edge_cloud.trace_analysis.edge_matrix import choose_rounds
+from examples.disaggregated.edge_cloud.trace_analysis.edge_matrix import check_rpc_time, choose_rounds
 
 
 def test_shared_interval_is_charged_once_and_missing_member_is_rejected():
@@ -34,3 +34,10 @@ def test_arrival_filter_keeps_first_valid_rounds_even_when_later_replays_are_fas
     assert [a["selected"] for a in attempts] == [False, True, True, False]
     with pytest.raises(ValueError, match="insufficient"):
         choose_rounds(runs, 4)
+
+
+def test_rpc_audit_uses_busy_time_once_for_shared_intervals():
+    worker = {"prefix_rpc_sum_ms": 20, "prefix_rpc_union_ms": 10}
+    check_rpc_time(worker, {"rpc_ms": 10}, "prefix")
+    with pytest.raises(ValueError, match="timed edge calls"):
+        check_rpc_time(worker, {"rpc_ms": 20}, "prefix")
