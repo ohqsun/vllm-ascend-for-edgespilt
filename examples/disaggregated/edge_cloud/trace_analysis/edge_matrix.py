@@ -8,7 +8,24 @@ from pathlib import Path
 from .chunk_matrix import case_summary, distribution
 
 
-def compare(directory):
+def choose_rounds(runs, required):
+    chosen, attempts = [], []
+    for source, rows in runs:
+        for row in rows:
+            lateness = row["workload_and_client"]["all"]["submission_lateness_ms"]
+            eligible = row["arrival_within_tolerance"]
+            use = eligible and len(chosen) < required
+            attempts.append({"source": source, "round": row["round"], "eligible": eligible, "selected": use,
+                             "submission_p95_ms": lateness["p95"], "submission_max_ms": lateness["max"],
+                             "cloud_s": row["cloud_time"]["meter_ms"] / 1000})
+            if use:
+                chosen.append(row)
+    if len(chosen) != required:
+        raise ValueError("insufficient replays inside the arrival tolerance")
+    return chosen, attempts
+
+
+def compare(directory, qualified=False):
     cases = {}
     baseline = json.loads((directory / "serial.json").read_bytes())
     for name, limits in (("native", (1, 1)), ("serial", (1, 1)), ("combined", (16, 16)),
@@ -29,15 +46,30 @@ def compare(directory):
             raise ValueError(f"unexpected runtime settings for {name}")
         if not native and (design["prefill_chunk"], design["ingress_batch"]) != (24, 16):
             raise ValueError(f"cloud receive policy or chunk size changed in {name}")
+        attempts = []
+        if qualified:
+            runs = [(name, rounds)]
+            extra_paths = directory.glob(name + "-extra[0-9]*.json")
+            for path in sorted(extra_paths, key=lambda p: int(p.stem.rsplit("-extra", 1)[1])):
+                extra = json.loads(path.read_bytes())
+                if extra["design"] != design or extra["trace_sha256"] != result["trace_sha256"] or extra["case"] != result["case"]:
+                    raise ValueError(f"repeat workload changed in {path.stem}")
+                if [r["round"] for r in extra["rounds"]] != [r["round"] for r in rounds]:
+                    raise ValueError(f"incomplete additional run in {path.stem}")
+                runs.append((path.stem, extra["rounds"]))
+            rounds, attempts = choose_rounds(runs, design["repeats"])
         row = case_summary(rounds, design["layout"]["cuts"])
+        if qualified:
+            row["arrival_attempts"] = attempts
         if not native:
             for method in ("edge_prefix", "edge_tail"):
                 groups = [r["edge_groups"][method] for r in rounds]
+                part = method.removeprefix("edge_")
+                queue_key = f"{part}_queue_to_{part}_start"
                 for label, values in (("calls", [g["calls"] for g in groups]),
                                       ("size", [g["size"]["mean"] for g in groups]),
                                       ("busy_s", [g["rpc_ms"]/1000 for g in groups]),
-                                      ("queue_ms", [r["step_path_ms"]["decode"][method[5:]+"_queue_to_"+
-                                                  method[5:]+"_start"]["mean"] for r in rounds])):
+                                      ("queue_ms", [r["step_path_ms"]["decode"][queue_key]["mean"] for r in rounds])):
                     row["metrics"][method+"_"+label] = distribution(values)
         cases[name] = row
     for case in cases.values():
@@ -51,5 +83,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--qualified", action="store_true", help="Select the first arrival-valid repeats in run order")
     args = parser.parse_args()
-    args.output.write_text(json.dumps(compare(args.directory), indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    args.output.write_text(json.dumps(compare(args.directory, args.qualified), indent=2, allow_nan=False) + "\n", encoding="utf-8")

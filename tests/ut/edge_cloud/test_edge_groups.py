@@ -2,6 +2,7 @@
 import pytest
 
 from examples.disaggregated.edge_cloud.trace_analysis.edge_groups import audit_edge_calls
+from examples.disaggregated.edge_cloud.trace_analysis.edge_matrix import choose_rounds
 
 
 def test_shared_interval_is_charged_once_and_missing_member_is_rejected():
@@ -20,3 +21,16 @@ def test_shared_interval_is_charged_once_and_missing_member_is_rejected():
         audit_edge_calls(events[:-1], expected, limits, 4)
     with pytest.raises(ValueError, match="membership"):
         audit_edge_calls(events, expected, limits, 3)
+
+
+def test_arrival_filter_keeps_first_valid_rounds_even_when_later_replays_are_faster():
+    def row(i, valid, ms):
+        return {"round": i, "arrival_within_tolerance": valid, "cloud_time": {"meter_ms": ms},
+                "workload_and_client": {"all": {"submission_lateness_ms": {"p95": 1, "max": 2 if valid else 60}}}}
+    runs = [("base", [row(1, False, 5), row(2, True, 50)]),
+            ("base-extra1", [row(1, True, 100), row(2, True, 1)])]
+    chosen, attempts = choose_rounds(runs, 2)
+    assert [r["cloud_time"]["meter_ms"] for r in chosen] == [50, 100]
+    assert [a["selected"] for a in attempts] == [False, True, True, False]
+    with pytest.raises(ValueError, match="insufficient"):
+        choose_rounds(runs, 4)
