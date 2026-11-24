@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Delay both directions of a TCP link between local experiment processes."""
+
+import argparse
+import asyncio
+import json
+import math
+import time
+from contextlib import suppress
+from dataclasses import dataclass
+
+
+@dataclass
+class Direction:
+    chunks: int = 0
+    size: int = 0
+    total_ns: int = 0
+    minimum_ns: int | None = None
+    maximum_ns: int = 0
+
+    def record(self, size, ns):
+        self.chunks += 1
+        self.size += size
+        self.total_ns += ns
+        self.minimum_ns = ns if self.minimum_ns is None else min(ns, self.minimum_ns)
+        self.maximum_ns = max(ns, self.maximum_ns)
+
+    def report(self):
+        return {"chunks": self.chunks, "bytes": self.size,
+                "min_ms": None if self.minimum_ns is None else self.minimum_ns / 1e6,
+                "mean_ms": self.total_ns / (1e6 * self.chunks) if self.chunks else None,
+                "max_ms": self.maximum_ns / 1e6 if self.chunks else None}
+
+
+async def together(*coroutines):
+    tasks = [asyncio.create_task(coro) for coro in coroutines]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class DelayLink:
+    """One fixed propagation delay per direction, with independent TCP flows."""
+
+    def __init__(self, target_port, one_way_ms, listen_port=0):
+        if not math.isfinite(one_way_ms) or one_way_ms < 0:
+            raise ValueError("one-way delay must be finite and non-negative")
+        self.target_port = target_port
+        self.listen_port = listen_port
+        self.delay_ns = round(one_way_ms * 1e6)
+        self.upload, self.download = Direction(), Direction()
+        self.connections = self.resets = self.forced_closes = 0
+        self.tasks = set()
+        self.errors = []
+
+    async def __aenter__(self):
+        self.server = await asyncio.start_server(self.accept, "127.0.0.1", self.listen_port)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *_):
+        self.server.close()
+        await self.server.wait_closed()
+        if self.tasks:
+            _, pending = await asyncio.wait(list(self.tasks), timeout=5)
+            self.forced_closes += len(pending)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def accept(self, reader, writer):
+        task = asyncio.create_task(self.connection(reader, writer))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def forward(self, source, destination, stats):
+        # Timestamp on ingress. Reading the next chunk overlaps the current
+        # propagation delay so a stream is not rate-limited to one chunk per RTT.
+        queue = asyncio.Queue(maxsize=32)
+
+        async def read():
+            while True:
+                data = await source.read(64 * 1024)
+                await queue.put((time.monotonic_ns(), data))
+                if not data:
+                    return
+
+        async def write():
+            while True:
+                received, data = await queue.get()
+                deadline = received + self.delay_ns
+                while (remaining := deadline - time.monotonic_ns()) > 0:
+                    await asyncio.sleep(remaining / 1e9)
+                if not data:
+                    destination.write_eof()
+                    await destination.drain()
+                    return
+                destination.write(data)
+                stats.record(len(data), time.monotonic_ns() - received)
+                await destination.drain()
+
+        await together(read(), write())
+
+    async def connection(self, client, to_client):
+        to_target = None
+        try:
+            target, to_target = await asyncio.open_connection("127.0.0.1", self.target_port)
+            self.connections += 1
+            await together(self.forward(client, to_target, self.upload),
+                           self.forward(target, to_client, self.download))
+        except (ConnectionResetError, BrokenPipeError):
+            self.resets += 1
+        except Exception as exc:
+            self.errors.append(repr(exc))
+        finally:
+            for stream in (to_target, to_client):
+                if stream is not None:
+                    stream.close()
+                    with suppress(OSError):
+                        await stream.wait_closed()
+
+    def report(self):
+        return {"one_way_ms": self.delay_ns / 1e6, "connections": self.connections,
+                "upload": self.upload.report(), "download": self.download.report(),
+                "resets": self.resets, "forced_closes": self.forced_closes, "errors": self.errors}
+
+
+async def serve(args):
+    link = DelayLink(args.target_port, args.one_way_ms, args.listen_port)
+    try:
+        async with link:
+            print(f"Listening on 127.0.0.1:{link.port}", flush=True)
+            await link.server.serve_forever()
+    finally:
+        print(json.dumps(link.report()), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--listen-port", type=int, required=True)
+    parser.add_argument("--target-port", type=int, required=True)
+    parser.add_argument("--one-way-ms", type=float, required=True)
+    asyncio.run(serve(parser.parse_args()))
