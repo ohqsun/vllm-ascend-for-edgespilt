@@ -14,6 +14,12 @@ def pytest_addoption(parser):
     group.addoption("--edge-cloud-tp", type=int, help="Run eager, graph and native tests on this cloud TP group")
     group.addoption("--edge-cloud-dtype", choices=("bfloat16", "float16"), default="bfloat16",
                     help="Serving precision for both the split path and native baseline")
+    group.addoption("--edge-cloud-network-experiment", action="store_true",
+                    help="Run the four-edge network and offered-load benchmark")
+    group.addoption("--edge-cloud-one-way-ms", type=float, default=10.0,
+                    help="Added delay in each direction for the nonzero-delay benchmark condition")
+    group.addoption("--edge-cloud-repeats", type=int, default=3,
+                    help="Measured replays per condition following a warm-up")
 
 
 def pytest_generate_tests(metafunc):
