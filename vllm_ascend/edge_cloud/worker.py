@@ -294,21 +294,50 @@ class SegmentWorker(NPUWorker):
             "frames": self.frames(item.host) if item.host is not None else None,
         }
 
-    @torch.inference_mode()
-    def edge_prefix(self, unit: Work, ids, tables):
+    def _edge_units(self, items):
+        units = tuple(item[0] for item in items)
+        if not units or len(units) > self.layout.sequences[-1] or sum(u.count for u in units) > self.layout.tokens[-1]:
+            raise ValueError("edge batch exceeds the configured sequence or token capacity")
+        if len({u.request for u in units}) != len(units):
+            raise ValueError("edge batch contains multiple steps of a session")
+        return units
+
+    def _prefix_host(self, units, ids, tables):
         torch.npu.set_device(self.device)
         with torch.npu.stream(self.compute), set_current_vllm_config(self.vllm_config):
             tokens = torch.tensor(ids, dtype=torch.long, device=self.device)
             hidden = residual = None
-            for stage in range(-1, unit.entry):
-                batch = self.attn[stage].prepare(self._rows((unit,), (tables[stage],)))
+            for stage in range(-1, units[0].entry):
+                batch = self.attn[stage].prepare(self._rows(units, tuple(t[stage] for t in tables)))
                 if hidden is None:
                     with self.attn[stage].context(batch):
                         hidden = self.model.embed_input_ids(tokens)
                 hidden, residual = self.attn[stage].forward(self.model, batch, hidden, residual)
             host = self._to_host((hidden, residual))
             self.compute.synchronize()
-        return self.frames(host)
+        return host
+
+    @torch.inference_mode()
+    def edge_prefix(self, unit: Work, ids, tables):
+        return self.frames(self._prefix_host((unit,), ids, (tables,)))
+
+    @torch.inference_mode()
+    def edge_prefix_batch(self, items):
+        units = self._edge_units(items)
+        if any(u.entry != units[0].entry or len(ids) != u.count for u, ids, _ in items):
+            raise ValueError("packed prefixes require one cut and matching token rows")
+        tokens = [token for _, ids, _ in items for token in ids]
+        host = self._prefix_host(units, tokens, tuple(table for _, _, table in items))
+        return [self.frames(part) for part in host.split([u.count for u in units], dim=1)]
+
+    def _sample_row(self, logits, request, temperature, seed):
+        if temperature == 0:
+            return logits.argmax(dim=-1)
+        if seed is not None and request not in self.generators:
+            self.generators[request] = torch.Generator(device=self.device).manual_seed(seed)
+        probs = (logits.float() / temperature).softmax(dim=-1)
+        noise = torch.empty_like(probs).exponential_(generator=self.generators.get(request))
+        return probs.div_(noise).argmax(dim=-1)
 
     @torch.inference_mode()
     def edge_tail(self, unit: Work, frames, table, temperature, seed, return_logits=False):
@@ -323,12 +352,35 @@ class SegmentWorker(NPUWorker):
                 return None
             with self.attn[stage].context(batch):
                 logits = self.model.last_logits(hidden[-1:], residual[-1:])
-            if temperature == 0:
-                token = logits.argmax(dim=-1).item()
-            else:
-                if seed is not None and unit.request not in self.generators:
-                    self.generators[unit.request] = torch.Generator(device=self.device).manual_seed(seed)
-                probs = (logits.float() / temperature).softmax(dim=-1)
-                noise = torch.empty_like(probs).exponential_(generator=self.generators.get(unit.request))
-                token = probs.div_(noise).argmax(dim=-1).item()
+            token = self._sample_row(logits, unit.request, temperature, seed).item()
             return (token, logits.float().cpu().tolist()) if return_logits else token
+
+    @torch.inference_mode()
+    def edge_tail_batch(self, items, return_logits=False):
+        units = self._edge_units(items)
+        stage = self.layout.b + 1
+        rows = self._rows(units, tuple(table for _, _, table, _, _ in items))
+        emitting = [i for i, unit in enumerate(units) if unit.emit]
+        results = [None] * len(units)
+        torch.npu.set_device(self.device)
+        with torch.npu.stream(self.compute), set_current_vllm_config(self.vllm_config):
+            hidden, residual = (self._from_wire(b"".join(item[1][j] for item in items), rows.offsets[-1])
+                                for j in range(2))
+            batch = self.attn[stage].prepare(rows)
+            hidden, residual = self.attn[stage].forward(self.model, batch, hidden, residual)
+            if not emitting:
+                self.compute.synchronize()
+                return results
+            last_rows = torch.tensor([rows.offsets[i + 1] - 1 for i in emitting], device=self.device)
+            with self.attn[stage].context(batch):
+                logits = self.model.last_logits(hidden.index_select(0, last_rows), residual.index_select(0, last_rows))
+            if all(items[i][3] == 0 for i in emitting):
+                sampled = logits.argmax(dim=-1)
+            else:
+                sampled = torch.stack([self._sample_row(row, units[i].request, items[i][3], items[i][4])
+                                       for row, i in zip(logits, emitting, strict=True)])
+            tokens = sampled.cpu().tolist()
+            values = logits.float().cpu().tolist() if return_logits else None
+            for row, i in enumerate(emitting):
+                results[i] = (tokens[row], [values[row]]) if return_logits else tokens[row]
+        return results
