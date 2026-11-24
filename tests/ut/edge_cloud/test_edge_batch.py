@@ -6,9 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import torch
 
 from vllm_ascend.edge_cloud.edge_batch import EdgeBatchQueue
 from vllm_ascend.edge_cloud.protocol import Work
+from vllm_ascend.edge_cloud.worker import SegmentWorker
 
 
 def unit(name, entry=0, count=1):
@@ -17,6 +19,15 @@ def unit(name, entry=0, count=1):
 
 def engine(rpc):
     return SimpleNamespace(rpc=rpc, layout=SimpleNamespace(tokens=(2, 5), sequences=(2, 4)))
+
+
+def test_tail_rejects_shifted_member_boundaries_even_when_total_size_matches():
+    worker = SimpleNamespace(layout=SimpleNamespace(tokens=(4,), sequences=(2,)), width=1, dtype=torch.float16)
+    worker._edge_units = lambda items: SegmentWorker._edge_units(worker, items)
+    items = [(unit("a"), (bytes(1), bytes(1)), (1,), 0, None),
+             (unit("b"), (bytes(3), bytes(3)), (2,), 0, None)]
+    with pytest.raises(ValueError, match="boundary tensor"):
+        SegmentWorker.edge_tail_batch(worker, items)
 
 
 def test_ready_groups_preserve_cut_order_capacity_and_result_ownership():

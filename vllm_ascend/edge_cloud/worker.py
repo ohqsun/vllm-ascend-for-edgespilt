@@ -23,6 +23,7 @@ from .model import load_partition, local_stages
 from .pages import BatchRows
 from .protocol import Action, Layout, Work
 from .timing import EventClock
+from .transport import check_frames
 
 Tables = tuple[tuple[int, ...], ...]
 
@@ -358,6 +359,8 @@ class SegmentWorker(NPUWorker):
     @torch.inference_mode()
     def edge_tail_batch(self, items, return_logits=False):
         units = self._edge_units(items)
+        for unit, frames, _, _, _ in items:
+            check_frames(frames, unit.count, self.width, self.dtype.itemsize)
         stage = self.layout.b + 1
         rows = self._rows(units, tuple(table for _, _, table, _, _ in items))
         emitting = [i for i, unit in enumerate(units) if unit.emit]

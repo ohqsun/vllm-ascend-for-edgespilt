@@ -19,7 +19,7 @@ from .edge_batch import EdgeBatchQueue
 from .model import local_stages
 from .pages import PageLedger
 from .protocol import Generate, Message, Work
-from .transport import pack, unpack
+from .transport import check_frames, pack, unpack
 
 
 def steps(req: Generate, entry: int, chunk: int):
@@ -109,6 +109,9 @@ class Edge:
             result, pair = await exchange(Message("work", r, work=unit), frames)
             if result.kind != "result" or result.work != unit:
                 raise ValueError("out-of-order cloud result")
+            if self.batches is not None:
+                model = self.engine.config.model_config
+                check_frames(pair, unit.count, model.hf_text_config.hidden_size, model.dtype.itemsize)
             self.observe("tail_queue", unit=unit, ns=time.monotonic_ns())
             token = await self.device_step("edge_tail", unit, pair, tables[path[-1]],
                                            sampling.temperature, sampling.seed)
