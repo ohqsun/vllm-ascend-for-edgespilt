@@ -7,7 +7,10 @@ import pytest
 def pytest_addoption(parser):
     group = parser.getgroup("Ascend edge/cloud target")
     group.addoption("--edge-cloud-model", help="Local dense Qwen3 safetensors checkpoint on the target")
-    group.addoption("--edge-cloud-devices", help="Physical card IDs in order: edge, cloud rank 0, ...")
+    group.addoption(
+        "--edge-cloud-devices",
+        help="Card ordinals accepted by ASCEND_RT_VISIBLE_DEVICES in this environment, edge first",
+    )
     group.addoption("--edge-cloud-tp", type=int, help="Run eager, graph and native tests on this cloud TP group")
 
 
@@ -37,7 +40,7 @@ def edge_cloud_target(request):
         import torch_npu  # noqa: F401
         cards = list(map(str, range(torch.npu.device_count())))
     if len(set(cards)) != len(cards) or any(not card.isdecimal() for card in cards):
-        pytest.fail("supply distinct physical card IDs")
+        pytest.fail("supply distinct device ordinals for the edge and cloud ranks")
     tp = request.config.getoption("--edge-cloud-tp")
     if tp is not None and len(cards) < tp + 1:
         pytest.fail(f"requested TP{tp} needs one separate edge card and {tp} cloud cards")

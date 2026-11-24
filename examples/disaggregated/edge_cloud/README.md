@@ -22,7 +22,7 @@ mkdir -p "$RUN"
 
 ## 运行分段端云服务
 
-以下是两张 NPU 的最小部署。卡 0 在一个端进程上承载四个入口，卡 1 用作云。云侧 TP2 时，把云进程的可见卡改成例如 `1,2`，并将 `--tensor-parallel-size` 改成 2。每个环境变量中的值均为本机可见的物理卡号。
+以下是两张 NPU 的最小部署。卡 0 在一个端进程上承载四个入口，卡 1 用作云。云侧 TP2 时，把云进程的可见卡改成例如 `1,2`，并将 `--tensor-parallel-size` 改成 2。卡号使用运行环境里 `ASCEND_RT_VISIBLE_DEVICES` 接受的编号。容器只挂载部分物理卡时，先用 ACL 的 `acl.rt.get_phy_dev_id_by_logic_dev_id` 核对映射。
 
 云侧终端执行以下命令。
 
@@ -118,4 +118,6 @@ python -m pytest -q tests/e2e/edge_cloud --edge-cloud-model "$MODEL" \
   --edge-cloud-devices 0,4,5,6,7 --edge-cloud-tp 4
 ```
 
-数值用例使用独立完整的 Transformers FP32 Qwen3 作为参照，覆盖所有切分点、混合 prefill/decode、跨第 128 个 token 的 KV 读写、图命中和 eager 回退。服务用例通过端云 TCP 和原生 HTTP 发送相同 trace，检查贪心 token 和计时日志的完整性。指定图的数值用例要求在目标环境实际发生回放。实现交付时仅完成源码审阅和 Git 核对，数值、图支持和性能结果待目标机运行。
+若容器把物理卡 `0,4,5,6,7` 映射为逻辑卡 `0,1,2,3,4`，上述命令使用 `--edge-cloud-devices 0,1,2,3,4`。原生 HTTP 基线复用该组的后四张卡。
+
+数值用例使用独立完整的 Transformers FP32 Qwen3 作为参照，覆盖所有切分点、混合 prefill/decode、跨第 128 个 token 的 KV 读写、图命中和 eager 回退。服务用例通过端云 TCP 和原生 HTTP 发送相同 trace，检查贪心 token 和计时日志的完整性。指定图的数值用例要求在目标环境实际发生回放。
