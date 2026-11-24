@@ -240,3 +240,22 @@ ASCEND_RT_VISIBLE_DEVICES=1,2,3,4 python "$EXAMPLE/benchmark_suffix.py" \
 ```
 
 `summary.json` 保留各配置三轮的均值、极值和逐轮数值。云时间比以首组三轮原生的均值为分母，每入口 TTFT 和 ITL 同时给出 P50、P95、P99。各条件 JSON 另有端侧 KV 接纳、上传至云接收的等待、实际 TP 上传调用规模、B 冻结时的入口积压和逐 token 一致性结果。
+
+### 910B2 切块与收包实测
+
+2026-11-24 在五卡容器中运行上述实验。每种分段配置回放三轮，表内为相同四卡组的累计云时间均值。开始时的三轮原生为 46.68 秒，所有分段回放之后的三轮原生为 47.36 秒。
+
+| 云侧收包 | 按入口切块 | prefill 上限 24 | prefill 上限 16 |
+| --- | ---: | ---: | ---: |
+| 逐条 | 195.87 s | 192.02 s | 173.07 s |
+| 非阻塞批量 | 136.73 s | 133.18 s | 134.43 s |
+
+在批量收包、上限 24 的配置中，B 平均每轮执行 1,887 批，每批 53.53 ms，合计 101.00 s。首组原生完整模型每轮 562 批，每批含采样 83.06 ms，合计 46.68 s。两侧每轮都覆盖 8,192 个 prefill 位置及 8,128 个 decode 位置。逐请求复核显示，分段的 8,544 个上传步骤均在 B 执行一次。在双方均含 8 条请求的纯 decode 批上，B 平均 54.06 ms（170 批），完整模型平均 83.47 ms（9 批）。三轮中 4,974 个未满的纯 decode B 冻结后，直接入口队列均已取空。
+
+将每种条件的 `design.json`、`trials/` 和对应日志归档为 `$DATA/raw/<条件>.tar.gz`，逐条件 JSON 放在 `$DATA/<条件>.json`。以下命令从原始记录独立核对上传、实际执行成员、位置连续性、原生四个 rank 的前向与采样区间，并按纯 decode 批大小比较单批成本。
+
+```bash
+python -m examples.disaggregated.edge_cloud.trace_analysis.suffix_audit \
+  "$DATA" "$DATA/suffix-audit.json" native one-default one-24 one-16 \
+  batch-default batch-24 batch-16 native-end
+```
