@@ -43,7 +43,7 @@ def build_parser():
     edge.add_argument("--cuts", type=int, nargs="+", required=True,
                       help="Supported prefix depths (counts of completed layers)")
     edge.add_argument("--prefill-chunk", type=int, help="Additional per-chunk token limit")
-    edge.add_argument("--edge-prefix-batch", type=int, default=1, help="Maximum ready requests per same-cut prefix call")
+    edge.add_argument("--edge-prefix-batch", type=int, default=1, help="Maximum requests per same-cut prefix call")
     edge.add_argument("--edge-tail-batch", type=int, default=1, help="Maximum ready requests per final-layer call")
     cloud.add_argument("--lease-seconds", type=float, default=120)
     cloud.add_argument("--ingress-batch", type=int, default=1,

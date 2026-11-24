@@ -52,7 +52,7 @@ def compare(directory, qualified=False):
             extra_paths = directory.glob(name + "-extra[0-9]*.json")
             for path in sorted(extra_paths, key=lambda p: int(p.stem.rsplit("-extra", 1)[1])):
                 extra = json.loads(path.read_bytes())
-                if extra["design"] != design or extra["trace_sha256"] != result["trace_sha256"] or extra["case"] != result["case"]:
+                if any(extra[key] != result[key] for key in ("design", "trace_sha256", "case")):
                     raise ValueError(f"repeat workload changed in {path.stem}")
                 if [r["round"] for r in extra["rounds"]] != [r["round"] for r in rounds]:
                     raise ValueError(f"incomplete additional run in {path.stem}")
@@ -85,4 +85,5 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--qualified", action="store_true", help="Select the first arrival-valid repeats in run order")
     args = parser.parse_args()
-    args.output.write_text(json.dumps(compare(args.directory, args.qualified), indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    summary = compare(args.directory, args.qualified)
+    args.output.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
