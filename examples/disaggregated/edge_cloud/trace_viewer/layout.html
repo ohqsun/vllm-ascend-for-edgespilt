@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>端云推理时间线 · Ascend TP4</title><style>/*__STYLE__*/</style>
+</head>
+<body>
+<header class="top"><div class="top-in"><span class="identity"><i class="glyph" aria-hidden="true"><i></i><i></i><i></i><i></i></i>推理观测台</span><nav aria-label="页面导航"><a href="#timeline">执行时间线</a><a href="#request">单请求路径</a><a href="#cost">耗时归因</a></nav><span class="machine">ASCEND 910B2 <b>／</b> TP4</span></div></header>
+<main>
+<div class="intro"><div><p class="meta">Qwen3-0.6B <span>·</span> FP16 eager <span>·</span> 1 张端卡 + 4 张云卡</p><h1>端云推理时间线</h1><p>四端各提交 16 条请求，以 40 请求/秒回放。每条输入 128 个 token，生成 128 个 token。</p></div><div class="field"><span id="delay-label">单向附加时延</span><div class="seg" role="group" aria-labelledby="delay-label"><button data-delay="10" aria-pressed="true">10 ms</button><button data-delay="0" aria-pressed="false">0 ms</button></div></div></div>
+<div id="status" role="status" aria-live="polite">正在读取实测记录…</div>
+<section class="kpis" id="kpis" aria-label="实测结果"></section>
+<section id="timeline" class="panel">
+<div class="panel-head"><div><h2>执行时间线</h2><p>以各自首条请求的实际提交为 0 秒。单击事件检查来源，拖动平移，滚轮缩放。</p></div><div class="seg" aria-label="时间线视图"><button data-view="fixed-ab" aria-pressed="true">分段</button><button data-view="native">原生</button><button data-view="both">对照</button></div></div>
+<div class="timeline-tools"><div class="toolgroup"><label for="phase">批次</label><select id="phase"><option value="all">全部阶段</option><option value="prefill">纯 prefill</option><option value="decode">纯 decode</option><option value="mixed">混合批</option></select><label class="check"><input id="ranks" type="checkbox">展开四个 rank</label><label class="check"><input id="wire" type="checkbox">转发数据块</label></div><div class="toolgroup"><button id="exampleCycle">定位 decode 合批</button><button id="largestGap">最大内部空档</button><button id="zoomout" title="扩大时间范围" aria-label="缩小时间线">−</button><button id="zoomin" title="缩小时间范围" aria-label="放大时间线">＋</button><button id="fit">全程</button><span id="rangeText" class="mono"></span></div></div>
+<div class="timelayout"><div class="trace-main"><canvas id="overview" aria-label="全程导航，点击跳转或拖选时间窗口"></canvas><canvas id="tracks" tabindex="0" aria-label="设备、端侧及请求队列时间线，可用方向键平移，加减键缩放"></canvas><div id="legend" class="legend"></div></div><aside id="detail" class="detail" aria-live="polite"></aside></div>
+<div class="case-strip"><div id="tailExplanation"></div><button id="tailCase">定位最长分段 ITL</button></div>
+</section>
+<section class="panel" id="bubbles"><div class="panel-head"><div><h2>云侧空档</h2><p>在首、末云执行事件之间，取四卡组全部已计时区间的并集，再统计其间未覆盖的区间。点击一行定位。</p></div><select id="gapBackend" aria-label="选择空档后端"><option value="fixed-ab">固定 A→B</option><option value="native">原生 TP4</option></select></div>
+<div id="gapStats" class="statline"></div><div id="gapTable" class="table-wrap"></div></section>
+<section class="panel" id="request"><div class="panel-head"><div><h2>单请求路径</h2><p>追踪同一请求从提交、获得 KV 容量、处理各个 prefill 块，到末层采样和客户端收到 token 的过程。</p></div><select id="reqBackend" aria-label="选择请求路径后端"><option value="fixed-ab">固定 A→B</option><option value="native">原生 TP4</option></select></div><div id="requestView"></div></section>
+<section class="panel" id="cost"><div class="panel-head"><div><h2>耗时归因</h2><p>累计设备时间按一次四卡执行区间计量。批次大小、端到端等待与队列空档采用独立口径。</p></div></div><div id="analysis"></div></section>
+<section class="panel" id="methods"><div class="panel-head"><div><h2>计时与复现</h2></div></div><div id="methodText" class="methods"></div></section>
+</main><footer><span>端云推理观测台</span><span>Ascend 910B2 · 实测事件回放</span></footer>
+<!--__DATA__--><script>/*__REQUEST__*/</script><script>/*__APP__*/</script>
+</body></html>
