@@ -259,3 +259,50 @@ python -m examples.disaggregated.edge_cloud.trace_analysis.suffix_audit \
   "$DATA" "$DATA/suffix-audit.json" native one-default one-24 one-16 \
   batch-default batch-24 batch-16 native-end
 ```
+
+### 端卡前缀和末层合批
+
+给 `vllm-ascend-edge-cloud edge` 传入 `--edge-prefix-batch` 和 `--edge-tail-batch` 可分别设置端侧每批的请求数上限，两项默认均为 1。服务每次选择最早仍在等待的端侧调用。前缀调用可合并同一切分点的就绪请求，末层调用可合并该服务中不同切分点的就绪请求。两类调用共用串行 NPU 执行线程。每批还受布局中 B 的 token 和序列上限约束，实际队列较短时立即执行。不同端进程或物理端设备各自在本地组批。
+
+每个成员使用自己的位置与分页 KV 表，prefill 可与 decode 一起执行。前缀按行边界还原每个会话的 hidden、residual。末层只对需要输出的会话取最后一行 logits，按各自的温度和随机数状态采样。`edge_batch` 事件包含本次实际调用的成员和主机起止时间。每请求的前缀或末层事件引用同一时间区间，因此一张端卡的 RPC 时间按区间并集或实际调用记录统计。
+
+以下五卡容器命令测量同一条 128/128 轨迹，每个配置各预热一次、正式回放三轮。云侧批量收包上限固定为 16，端侧 prefill 块上限固定为 24。将结果独立保存在新的 `RUN` 目录中。
+
+```bash
+RUN=$(mktemp -d)
+mkdir "$RUN/evidence"
+for spec in 'native native 1 1' 'serial batch-24 1 1' 'combined batch-24 16 16' \
+            'tail batch-24 1 16' 'prefix batch-24 16 1' 'native-end native 1 1'; do
+  read -r name condition prefix tail <<< "$spec"
+  python -m pytest -q -s tests/e2e/edge_cloud/test_network_experiment.py \
+    --edge-cloud-model "$MODEL" --edge-cloud-devices 0,1,2,3,4 --edge-cloud-tp 4 \
+    --edge-cloud-dtype float16 --edge-cloud-chunk-case "$condition" \
+    --edge-cloud-prefix-batch "$prefix" --edge-cloud-tail-batch "$tail" \
+    --edge-cloud-one-way-ms 10 --edge-cloud-repeats 3 --basetemp "$RUN/$name" || exit 1
+  python -m examples.disaggregated.edge_cloud.trace_analysis.chunk_case \
+    "$RUN/$name/test_balanced_four_edge_networ0" "$RUN/native/test_balanced_four_edge_networ0" \
+    "$RUN/evidence/$name.json" || exit 1
+done
+python -m examples.disaggregated.edge_cloud.trace_analysis.edge_matrix \
+  "$RUN/evidence" "$RUN/evidence/summary.json"
+```
+
+### 910B2 端侧合批实测
+
+2026-11-24 在一张端卡模拟四个入口、四张云卡组成 TP4 的条件下，回放每端 16 条输入 128、输出 128 的请求。同机 TCP 各方向增加 10 ms。每个条件取实际提交偏差 P95 ≤ 10 ms 且最大值 ≤ 50 ms 的前三轮。表中为三轮均值。
+
+| 前缀上限 | 末层上限 | 累计云时间（秒） | B 批数/轮 | 纯 decode 的 B 条/批 | TTFT P95（秒） | ITL P95（毫秒） |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 130.73 | 1,821.3 | 4.72 | 88.16 | 659.5 |
+| 16 | 1 | 73.14 | 931.7 | 9.88 | 51.88 | 377.0 |
+| 1 | 16 | 111.70 | 1,435.0 | 6.05 | 73.54 | 697.7 |
+| 16 | 16 | 54.31 | 718.3 | 13.48 | 40.90 | 299.5 |
+
+前缀和末层均合批时，累计云时间比逐条减少 58.5%。同组卡上原生 vLLM 完整模型的参照值为 49.59 秒，独立复测为 49.27 秒。合批后的分段用时为原生参照的 1.10 倍。两种端侧调用分别合并每个切分点的就绪前缀和共享端卡上的就绪末层。四台独立物理端会在各自设备上合并末层，其端到端收益需在相应拓扑下测量。
+
+重做到达筛选时，用同一配置重新启动服务并回放同一条轨迹。把每组附加三轮的 `chunk_case` 输出按采集顺序保存为 `<配置>-extra1.json`、`<配置>-extra2.json` 等，与初始六个 JSON 放在同一目录。以下命令按实际提交偏差选取每个配置最早合格的三轮。
+
+```bash
+python -m examples.disaggregated.edge_cloud.trace_analysis.edge_matrix \
+  "$RUN/evidence" "$RUN/evidence/qualified-summary.json" --qualified
+```
