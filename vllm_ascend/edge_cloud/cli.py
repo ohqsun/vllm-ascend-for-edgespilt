@@ -43,6 +43,8 @@ def build_parser():
     edge.add_argument("--cuts", type=int, nargs="+", required=True,
                       help="Supported prefix depths (counts of completed layers)")
     edge.add_argument("--prefill-chunk", type=int, help="Additional per-chunk token limit")
+    edge.add_argument("--edge-prefix-batch", type=int, default=1, help="Maximum ready requests per same-cut prefix call")
+    edge.add_argument("--edge-tail-batch", type=int, default=1, help="Maximum ready requests per final-layer call")
     cloud.add_argument("--lease-seconds", type=float, default=120)
     cloud.add_argument("--ingress-batch", type=int, default=1,
                        help="Maximum immediately available messages consumed before scheduling (default: 1)")
@@ -82,14 +84,16 @@ def main(argv=None):
                     tp=engine.tp, layout=layout, memory_fraction=args.memory,
                     key=key, graph_keys=sorted(engine.graph_keys),
                     **({"ingress_batch": args.ingress_batch} if args.role == "cloud" else
-                       {"prefill_chunk": args.prefill_chunk}))
+                       {"prefill_chunk": args.prefill_chunk, "edge_prefix_batch": args.edge_prefix_batch,
+                        "edge_tail_batch": args.edge_tail_batch}))
             if args.role == "cloud":
                 from vllm_ascend.edge_cloud.cloud import Cloud
                 estimate = Costs.load(args.cost_profile, engine, key) if args.cost_profile else None
                 Cloud(engine, key, estimate, observe, args.lease_seconds, args.ingress_batch).serve(args.bind)
             else:
                 from vllm_ascend.edge_cloud.edge import Edge
-                edge = Edge(engine, key, entries, args.cloud, args.prefill_chunk, observe, args.heartbeat_seconds)
+                edge = Edge(engine, key, entries, args.cloud, args.prefill_chunk, observe, args.heartbeat_seconds,
+                            args.edge_prefix_batch, args.edge_tail_batch)
                 asyncio.run(edge.serve(args.bind))
     finally:
         engine.close()

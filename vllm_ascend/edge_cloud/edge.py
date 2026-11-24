@@ -15,6 +15,7 @@ import msgspec
 import zmq
 import zmq.asyncio
 
+from .edge_batch import EdgeBatchQueue
 from .model import local_stages
 from .pages import PageLedger
 from .protocol import Generate, Message, Work
@@ -32,7 +33,8 @@ def steps(req: Generate, entry: int, chunk: int):
 
 
 class Edge:
-    def __init__(self, engine, key, entries, endpoint, chunk=None, observe=None, heartbeat_seconds=10):
+    def __init__(self, engine, key, entries, endpoint, chunk=None, observe=None, heartbeat_seconds=10,
+                 prefix_batch=1, tail_batch=1):
         self.engine, self.key, self.entries = engine, key, entries
         self.endpoint, self.chunk = endpoint, chunk
         if not math.isfinite(heartbeat_seconds) or heartbeat_seconds <= 0:
@@ -45,6 +47,8 @@ class Edge:
         self.cond = asyncio.Condition()
         self.device_queue = ThreadPoolExecutor(max_workers=1)
         self.observe = observe or (lambda *a, **kw: None)
+        self.batches = (EdgeBatchQueue(engine, self.device_queue, self.observe, prefix_batch, tail_batch)
+                        if (prefix_batch, tail_batch) != (1, 1) else None)
         eos = engine.config.model_config.hf_text_config.eos_token_id
         self.eos = set(eos if isinstance(eos, (list, tuple)) else [eos])
         extra_eos = engine.config.model_config.try_get_generation_config().get("eos_token_id")
@@ -60,7 +64,10 @@ class Edge:
             start = time.monotonic_ns()
             value = self.engine.rpc(method, unit, *args)[0]
             return value, start, time.monotonic_ns()
-        value, start, end = await asyncio.get_running_loop().run_in_executor(self.device_queue, run)
+        if self.batches is None:
+            value, start, end = await asyncio.get_running_loop().run_in_executor(self.device_queue, run)
+        else:
+            value, start, end = await self.batches.submit(method, unit, args)
         self.observe(method, unit=unit, start_ns=start, end_ns=end)
         return value
 
@@ -188,6 +195,8 @@ class Edge:
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+            if self.batches is not None:
+                await self.batches.join()
             self.device_queue.shutdown()
             sock.close(linger=0)
             ctx.term()
