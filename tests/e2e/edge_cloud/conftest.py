@@ -8,6 +8,20 @@ def pytest_addoption(parser):
     group = parser.getgroup("Ascend edge/cloud target")
     group.addoption("--edge-cloud-model", help="Local dense Qwen3 safetensors checkpoint on the target")
     group.addoption("--edge-cloud-devices", help="Physical card IDs in order: edge, cloud rank 0, ...")
+    group.addoption("--edge-cloud-tp", type=int, help="Run eager, graph and native tests on this cloud TP group")
+
+
+def pytest_generate_tests(metafunc):
+    if "tp" not in metafunc.fixturenames:
+        return
+    tp = metafunc.config.getoption("--edge-cloud-tp")
+    if tp is not None and tp < 1:
+        raise pytest.UsageError("--edge-cloud-tp must be positive")
+    if "graphs" in metafunc.fixturenames:
+        cases = [(1, False), (1, True), (2, True)] if tp is None else [(tp, False), (tp, True)]
+        metafunc.parametrize("tp,graphs", cases, ids=[f"tp{n}-{'graph' if g else 'eager'}" for n, g in cases])
+    else:
+        metafunc.parametrize("tp", [tp or 1], ids=[f"tp{tp or 1}"])
 
 
 @pytest.fixture(scope="session")
@@ -24,4 +38,7 @@ def edge_cloud_target(request):
         cards = list(map(str, range(torch.npu.device_count())))
     if len(set(cards)) != len(cards) or any(not card.isdecimal() for card in cards):
         pytest.fail("supply distinct physical card IDs")
+    tp = request.config.getoption("--edge-cloud-tp")
+    if tp is not None and len(cards) < tp + 1:
+        pytest.fail(f"requested TP{tp} needs one separate edge card and {tp} cloud cards")
     return model, cards

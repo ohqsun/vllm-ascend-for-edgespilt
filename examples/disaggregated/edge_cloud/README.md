@@ -111,4 +111,11 @@ python -m pytest -q tests/e2e/edge_cloud \
   --edge-cloud-model "$MODEL" --edge-cloud-devices 0,1,2
 ```
 
+要在卡 0 上模拟全部端、卡 4–7 上运行同一批请求的云侧 TP4，可显式选择云组规模。此命令在同一组四卡上运行 eager、ACL Graph 数值对照和原生 HTTP 基线，并检查四份 rank 日志。
+
+```bash
+python -m pytest -q tests/e2e/edge_cloud --edge-cloud-model "$MODEL" \
+  --edge-cloud-devices 0,4,5,6,7 --edge-cloud-tp 4
+```
+
 数值用例使用独立完整的 Transformers FP32 Qwen3 作为参照，覆盖所有切分点、混合 prefill/decode、跨第 128 个 token 的 KV 读写、图命中和 eager 回退。服务用例通过端云 TCP 和原生 HTTP 发送相同 trace，检查贪心 token 和计时日志的完整性。指定图的数值用例要求在目标环境实际发生回放。实现交付时仅完成源码审阅和 Git 核对，数值、图支持和性能结果待目标机运行。

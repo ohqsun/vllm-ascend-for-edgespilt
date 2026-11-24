@@ -69,7 +69,6 @@ def role(layout, entries, cards, checkpoint):
         parent.close()
 
 
-@pytest.mark.parametrize("tp,graphs", [(1, False), (1, True), (2, True)])
 def test_all_cuts_logits_kv_and_replay(tp, graphs, edge_cloud_target):
     from transformers import AutoModelForCausalLM
 
@@ -130,6 +129,7 @@ def test_all_cuts_logits_kv_and_replay(tp, graphs, edge_cloud_target):
                 pending.append((a.cycle, s))
             while pending:
                 reports = retire()
+            assert len(reports) == tp
             if graphs and step == 3:
                 assert all(r["mode"] == "graph/128,129,130,131" for r in reports), reports
             else:

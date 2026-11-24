@@ -67,10 +67,11 @@ def invoke(*args):
     subprocess.run([*CLI, *map(str, args)], check=True, timeout=600)
 
 
-def test_same_trace_over_tcp_and_native_http(tmp_path, edge_cloud_target):
+def test_same_trace_over_tcp_and_native_http(tmp_path, edge_cloud_target, tp):
     model, cards = edge_cloud_target
-    if len(cards) < 2:
-        pytest.skip("requires one edge NPU and one separate cloud NPU")
+    if len(cards) < tp + 1:
+        pytest.skip(f"requires one edge NPU and {tp} separate cloud NPU(s)")
+    cloud_cards = cards[1:1 + tp]
     cloud_port, edge_port, http_port = ports(3)
     cloud = f"tcp://127.0.0.1:{cloud_port}"
     edge = f"tcp://127.0.0.1:{edge_port}"
@@ -83,7 +84,8 @@ def test_same_trace_over_tcp_and_native_http(tmp_path, edge_cloud_target):
     with ExitStack() as stack:
         running = [
             stack.enter_context(service([*CLI, "cloud", *shared, "--bind", cloud,
-                                          "--events", str(events)], cards[1:2], tmp_path, "cloud")),
+                                         "--tensor-parallel-size", str(tp),
+                                         "--events", str(events)], cloud_cards, tmp_path, "cloud")),
             stack.enter_context(service([*CLI, "edge", *shared, "--cuts", "4", "8", "16", "24",
                                           "--cloud", cloud, "--bind", edge, "--events", str(edge_events)],
                                          cards[:1], tmp_path, "edge")),
@@ -94,10 +96,11 @@ def test_same_trace_over_tcp_and_native_http(tmp_path, edge_cloud_target):
     native = tmp_path / "native.json"
     comparison = tmp_path / "comparison.json"
     ranks = tmp_path / "ranks"
-    rank0 = ranks / "rank-0.jsonl"
+    rank_logs = [ranks / f"rank-{rank}.jsonl" for rank in range(tp)]
     cmd = ["vllm", "serve", model, "--served-model-name", "qwen-test", "--port", str(http_port),
            "--host", "127.0.0.1", "--max-model-len", "256", "--max-num-batched-tokens", "7",
-           "--max-num-seqs", "7", "--dtype", "bfloat16", "--enforce-eager", "--no-enable-prefix-caching",
+           "--max-num-seqs", "7", "--tensor-parallel-size", str(tp), "--dtype", "bfloat16",
+           "--enforce-eager", "--no-enable-prefix-caching",
            "--worker-cls", "vllm_ascend.edge_cloud.native.TimedWorker",
            "--additional-config", json.dumps({"edge_cloud_native_events": str(ranks)})]
 
@@ -108,7 +111,7 @@ def test_same_trace_over_tcp_and_native_http(tmp_path, edge_cloud_target):
         except (URLError, TimeoutError):
             return False
 
-    with service(cmd, cards[1:2], tmp_path, "native") as server:
+    with service(cmd, cloud_cards, tmp_path, "native") as server:
         wait_until(healthy, [server])
         invoke("replay", "--backend", "native", "--model", "qwen-test", "--native-url", uri + "/v1",
                "--trace", trace, "--output", native)
@@ -116,16 +119,19 @@ def test_same_trace_over_tcp_and_native_http(tmp_path, edge_cloud_target):
 
         def logged():
             try:
-                device_accounting([rank0], client_result)
+                device_accounting(rank_logs, client_result)
                 return True
             except (FileNotFoundError, ValueError):
                 return False
 
         wait_until(logged, [server], seconds=30)
-        invoke("replay", "--from-result", native, "--device-events", rank0,
+        invoke("replay", "--from-result", native, "--device-events", *rank_logs,
                "--compare", split, "--output", comparison)
 
     result = json.loads(comparison.read_bytes())
-    assert result["trace_sha256"] == json.loads(split.read_bytes())["trace_sha256"]
+    split_result = json.loads(split.read_bytes())
+    assert result["trace_sha256"] == split_result["trace_sha256"]
+    assert split_result["device"]["configuration"]["tp"] == tp
+    assert {rank["rank"] for rank in result["device"]["configuration"]} == set(range(tp))
     assert len(result["requests"]) == 4 and result["device"]["cloud_npu_ms"] > 0
     assert result["comparison"]["token_mismatch_requests"] == []
