@@ -306,3 +306,23 @@ python -m examples.disaggregated.edge_cloud.trace_analysis.edge_matrix \
 python -m examples.disaggregated.edge_cloud.trace_analysis.edge_matrix \
   "$RUN/evidence" "$RUN/evidence/qualified-summary.json" --qualified
 ```
+
+### 端侧合批实验的离线时间线
+
+已归档的五卡 128/128 实验可生成单文件 HTML。每个配置有三条入选回放，补测轮次按实际来源和轮号标示。页面内嵌各次端 RPC、云端 TP4 事件、TCP 数据块、每步排队和客户端 token 到达，另附四个实测端侧模块的原文。
+
+从本仓库根目录运行，`DATA` 指向含有原始归档、`SHA256SUMS`、`source-ids.json`、`runtime-source.tar.gz`、`verification.json` 和 `qualified-summary.json` 的完整实验目录。生成器只依赖 Python 标准库。
+
+```bash
+python -m examples.disaggregated.edge_cloud.trace_viewer.build_batching \
+  "$DATA" "$DATA/index.html"
+```
+
+用支持 gzip DecompressionStream 的浏览器打开 `index.html`。点击云层段可查看同一周期各段冻结后的四个入口队列。点击端侧 RPC 可查看真正共用该调用的成员。原生并列模式在各回放首次提交处对齐。汇总页保留全部正式轮次的到达判定。
+
+将网页连同原始日志、核验摘要和实测源码交给其他设备时，可从同一目录生成 ZIP。解压后打开顶层的 `index.html`。
+
+```bash
+python -m examples.disaggregated.edge_cloud.trace_viewer.package_batching \
+  "$DATA" "$DATA/index.html" "$DATA/../ascend-edge-batching-20261124-with-logs.zip"
+```
