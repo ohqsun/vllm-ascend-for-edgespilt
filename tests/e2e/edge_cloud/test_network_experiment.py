@@ -70,8 +70,8 @@ def trial_order(traces, delay, repeats, timeline):
 
 
 async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
-                  traces, expected, tokenizer, delay, repeats, timeline, output_tokens):
-    for name, trace, one_way in trial_order(traces, delay, repeats, timeline):
+                  traces, expected, tokenizer, delay, repeats, timeline, output_tokens, schedule=None):
+    for name, trace, one_way in (schedule or trial_order(traces, delay, repeats, timeline)):
         directory = root / "trials" / backend / name
         directory.mkdir(parents=True)
         offsets = [p.stat().st_size for p in event_paths]
@@ -114,7 +114,8 @@ async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
 
 
 def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, edge_cloud_dtype, tp):
-    timeline = pytestconfig.getoption("--edge-cloud-128-timeline")
+    case = pytestconfig.getoption("--edge-cloud-chunk-case")
+    timeline = bool(case) or pytestconfig.getoption("--edge-cloud-128-timeline")
     if not (timeline or pytestconfig.getoption("--edge-cloud-network-experiment")):
         pytest.skip("enable --edge-cloud-network-experiment for the multi-trace benchmark")
     from transformers import AutoTokenizer
@@ -131,8 +132,13 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     output_tokens = 128 if timeline else OUTPUT_TOKENS
     traces, expected = write_traces(tmp_path, tokenizer, layout["cuts"], prompt_tokens=128 if timeline else None,
                                    output_tokens=output_tokens, rates=["40rps"] if timeline else None)
+    cap = None if case in (None, "native") or case.endswith("default") else int(case.split("-")[1])
+    ingress = 16 if case and case.startswith("batch-") else 1
     save(tmp_path / "design.json", {"dtype": edge_cloud_dtype, "tp": tp, "layout": layout,
-                                    "delays_ms": [0, delay], "repeats": 1 if timeline else repeats, "warmup_round": "warmup" if timeline else 0,
+                                    "delays_ms": [delay] if case else [0, delay],
+                                    "repeats": repeats if case or not timeline else 1,
+                                    "warmup_round": "warmup" if timeline else 0,
+                                    "condition": case, "prefill_chunk": cap, "ingress_batch": ingress,
                                     "input_tokens_per_request": 128 if timeline else None,
                                     "output_tokens_per_request": output_tokens,
                                     "arrival_tolerance_ms": ARRIVAL_TOLERANCE_MS,
@@ -141,6 +147,10 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     if timeline:
         traces["warmup"] = tmp_path / "warmup.jsonl"
         traces["warmup"].write_bytes(b"".join(traces["40rps"].read_bytes().splitlines(keepends=True)[:4]))
+    schedule = None
+    if case:
+        schedule = [("warmup", traces["warmup"], 0.0)]
+        schedule.extend((f"40rps-d{delay:g}-r{i}", traces["40rps"], delay) for i in range(1, repeats + 1))
     cloud_port, edge_port, native_port, link_port = ports(4)
     cloud = f"tcp://127.0.0.1:{cloud_port}"
     edge = f"tcp://127.0.0.1:{edge_port}"
@@ -150,17 +160,20 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
               "--device-memory-utilization", "0.9"]
     events = tmp_path / "cloud.jsonl"
     edge_events = tmp_path / "edge.jsonl"
-    with ExitStack() as stack:
-        services = [
-            stack.enter_context(service([*CLI, "cloud", *common, "--bind", cloud, "--tensor-parallel-size",
-                                         str(tp), "--events", str(events)], cloud_cards, tmp_path, "cloud")),
-            stack.enter_context(service([*CLI, "edge", *common, "--cuts", *map(str, layout["cuts"]),
-                                         "--cloud", wire, "--bind", edge, "--events", str(edge_events)],
-                                        cards[:1], tmp_path, "edge")),
-        ]
-        wait_until(lambda: all(f.exists() and f.stat().st_size for f in (events, edge_events)), services)
-        asyncio.run(measure("fixed-ab", cloud_port, link_port, edge, [events], tmp_path,
-                            traces, expected, tokenizer, delay, repeats, timeline, output_tokens))
+    if case != "native":
+        cloud_options = ["--ingress-batch", str(ingress)] if ingress > 1 else []
+        edge_options = ["--prefill-chunk", str(cap)] if cap else []
+        with ExitStack() as stack:
+            services = [
+                stack.enter_context(service([*CLI, "cloud", *common, "--bind", cloud, "--tensor-parallel-size",
+                                             str(tp), "--events", str(events), *cloud_options], cloud_cards, tmp_path, "cloud")),
+                stack.enter_context(service([*CLI, "edge", *common, "--cuts", *map(str, layout["cuts"]),
+                                             "--cloud", wire, "--bind", edge, "--events", str(edge_events), *edge_options],
+                                            cards[:1], tmp_path, "edge")),
+            ]
+            wait_until(lambda: all(f.exists() and f.stat().st_size for f in (events, edge_events)), services)
+            asyncio.run(measure("fixed-ab", cloud_port, link_port, edge, [events], tmp_path,
+                                traces, expected, tokenizer, delay, repeats, timeline, output_tokens, schedule))
 
     ranks = tmp_path / "ranks"
     native_events = [ranks / f"rank-{i}.jsonl" for i in range(tp)]
@@ -178,10 +191,13 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
         except (URLError, TimeoutError):
             return False
 
-    with service(cmd, cloud_cards, tmp_path, "native") as server:
-        wait_until(healthy, [server])
-        asyncio.run(measure("native", native_port, link_port, edge, native_events, tmp_path,
-                            traces, expected, tokenizer, delay, repeats, timeline, output_tokens))
+    if case in (None, "native"):
+        with service(cmd, cloud_cards, tmp_path, "native") as server:
+            wait_until(healthy, [server])
+            asyncio.run(measure("native", native_port, link_port, edge, native_events, tmp_path,
+                                traces, expected, tokenizer, delay, repeats, timeline, output_tokens, schedule))
+    if case:
+        return
     if timeline:
         from examples.disaggregated.edge_cloud.network_summary import paired_round
 

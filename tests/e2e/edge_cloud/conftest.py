@@ -18,6 +18,10 @@ def pytest_addoption(parser):
                     help="Run the four-edge network and offered-load benchmark")
     group.addoption("--edge-cloud-128-timeline", action="store_true",
                     help="Measure one 40 request/s trace per delay with 128 input and 128 output tokens")
+    group.addoption("--edge-cloud-chunk-case",
+                    choices=("native", "one-default", "one-24", "one-16",
+                             "batch-default", "batch-24", "batch-16"),
+                    help="Run one 128/128 chunk and ingress condition on a shared native comparison trace")
     group.addoption("--edge-cloud-one-way-ms", type=float, default=10.0,
                     help="Added delay in each direction for the nonzero-delay benchmark condition")
     group.addoption("--edge-cloud-repeats", type=int, default=3,
