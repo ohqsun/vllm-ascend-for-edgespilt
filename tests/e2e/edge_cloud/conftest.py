@@ -26,6 +26,8 @@ def pytest_addoption(parser):
                     help="Added delay in each direction for the nonzero-delay benchmark condition")
     group.addoption("--edge-cloud-repeats", type=int, default=3,
                     help="Measured replays per condition following a warm-up")
+    group.addoption("--edge-cloud-prefix-batch", type=int, default=1, help="Maximum requests per edge prefix call")
+    group.addoption("--edge-cloud-tail-batch", type=int, default=1, help="Maximum requests per edge final-layer call")
 
 
 def pytest_generate_tests(metafunc):

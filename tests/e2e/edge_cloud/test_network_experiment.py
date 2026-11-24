@@ -123,6 +123,9 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     model, cards = edge_cloud_target
     delay = pytestconfig.getoption("--edge-cloud-one-way-ms")
     repeats = pytestconfig.getoption("--edge-cloud-repeats")
+    prefix_batch = pytestconfig.getoption("--edge-cloud-prefix-batch")
+    tail_batch = pytestconfig.getoption("--edge-cloud-tail-batch")
+    assert min(prefix_batch, tail_batch) >= 1
     assert math.isfinite(delay) and delay > 0 and repeats >= 1
     assert len(cards) >= tp + 1
     layout_path = EXAMPLE / "network-layout.json"
@@ -139,6 +142,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
                                     "repeats": repeats if case or not timeline else 1,
                                     "warmup_round": "warmup" if timeline else 0,
                                     "condition": case, "prefill_chunk": cap, "ingress_batch": ingress,
+                                    "edge_prefix_batch": prefix_batch, "edge_tail_batch": tail_batch,
                                     "input_tokens_per_request": 128 if timeline else None,
                                     "output_tokens_per_request": output_tokens,
                                     "arrival_tolerance_ms": ARRIVAL_TOLERANCE_MS,
@@ -163,6 +167,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     if case != "native":
         cloud_options = ["--ingress-batch", str(ingress)] if ingress > 1 else []
         edge_options = ["--prefill-chunk", str(cap)] if cap else []
+        edge_options.extend(("--edge-prefix-batch", str(prefix_batch), "--edge-tail-batch", str(tail_batch)))
         with ExitStack() as stack:
             services = [
                 stack.enter_context(service([*CLI, "cloud", *common, "--bind", cloud, "--tensor-parallel-size",
