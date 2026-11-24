@@ -3,6 +3,7 @@
 
 """Compare all cuts with an independent full-model reference across a physical KV page."""
 
+import json
 import multiprocessing as mp
 import os
 import time
@@ -19,11 +20,11 @@ from vllm_ascend.edge_cloud.protocol import Layout, Work
 from vllm_ascend.edge_cloud.scheduler import FixedAB
 from vllm_ascend.edge_cloud.transport import split_frames
 
-def run_role(conn, layout, entries, tp, checkpoint):
+def run_role(conn, layout, entries, tp, checkpoint, dtype):
     from vllm_ascend.edge_cloud.executor import SegmentExecutor
     engine = None
     try:
-        engine = SegmentExecutor(checkpoint, layout, entries, tp)
+        engine = SegmentExecutor(checkpoint, layout, entries, tp, dtype=dtype)
         conn.send((True, None))
         while (call := conn.recv()) is not None:
             method, args = call
@@ -37,10 +38,10 @@ def run_role(conn, layout, entries, tp, checkpoint):
 
 
 @contextmanager
-def role(layout, entries, cards, checkpoint):
+def role(layout, entries, cards, checkpoint, dtype):
     ctx = mp.get_context("spawn")
     parent, child = ctx.Pipe()
-    process = ctx.Process(target=run_role, args=(child, layout, entries, len(cards), checkpoint))
+    process = ctx.Process(target=run_role, args=(child, layout, entries, len(cards), checkpoint, dtype))
     with patch.dict(os.environ, {"ASCEND_RT_VISIBLE_DEVICES": ",".join(cards),
                                  "VLLM_WORKER_MULTIPROC_METHOD": "spawn"}):
         process.start()
@@ -69,7 +70,7 @@ def role(layout, entries, cards, checkpoint):
         parent.close()
 
 
-def test_all_cuts_logits_kv_and_replay(tp, graphs, edge_cloud_target):
+def test_all_cuts_logits_kv_and_replay(tp, graphs, edge_cloud_target, edge_cloud_dtype, tmp_path):
     from transformers import AutoModelForCausalLM
 
     checkpoint, cards = edge_cloud_target
@@ -89,7 +90,10 @@ def test_all_cuts_logits_kv_and_replay(tp, graphs, edge_cloud_target):
     for i in entries:
         assert edge_pages.open(str(i), i, 140, (*range(-1, i), 4))
         assert cloud_pages.open(str(i), i, 140, tuple(range(i, 4)))
-    with role(layout, entries, cards[:1], checkpoint) as edge, role(layout, None, cards[1:1+tp], checkpoint) as cloud:
+    observations = []
+    modes = []
+    with (role(layout, entries, cards[:1], checkpoint, edge_cloud_dtype) as edge,
+          role(layout, None, cards[1:1+tp], checkpoint, edge_cloud_dtype) as cloud):
         for step in range(5):
             units = {}
             for i in entries:
@@ -130,6 +134,7 @@ def test_all_cuts_logits_kv_and_replay(tp, graphs, edge_cloud_target):
             while pending:
                 reports = retire()
             assert len(reports) == tp
+            modes.append([r["mode"] for r in reports])
             if graphs and step == 3:
                 assert all(r["mode"] == "graph/128,129,130,131" for r in reports), reports
             else:
@@ -145,14 +150,29 @@ def test_all_cuts_logits_kv_and_replay(tp, graphs, edge_cloud_target):
                 cloud_pages.finish(u)
                 if u.emit:
                     with torch.inference_mode():
-                        logits = reference(torch.tensor([tokens[i]])).logits[:, -1].float()
+                        logits = reference(torch.tensor([tokens[i]]), logits_to_keep=1).logits[:, -1].float()
                     token, actual = result
-                    torch.testing.assert_close(torch.tensor(actual), logits, rtol=0.04, atol=0.35)
-                    assert token == torch.tensor(actual).argmax(-1).item()
+                    actual = torch.tensor(actual)
+                    assert actual.shape == logits.shape and torch.isfinite(actual).all()
+                    assert token == actual.argmax(-1).item()
+                    errors = (actual - logits).abs()
+                    observations.append({
+                        "step": step, "cut": layout.cuts[i], "positions": len(tokens[i]),
+                        "token": token, "fp32_token": logits.argmax().item(),
+                        "vocab": logits.numel(), "max_abs": errors.max().item(),
+                        "rms": errors.square().mean().sqrt().item(),
+                        "outside_tolerance": int((~torch.isclose(actual, logits, rtol=0.04, atol=0.35)).sum()),
+                    })
                     # Require top-1 equality where the reference margin exceeds logit error.
                     top = logits.topk(2).values[0]
-                    if top[0] - top[1] > 2 * (logits - torch.tensor(actual)).abs().max():
+                    if top[0] - top[1] > 2 * errors.max():
                         assert token == logits.argmax(-1).item()
                     tokens[i].append(token)
                 else:
                     assert result is None
+    report = {"dtype": edge_cloud_dtype, "tp": tp, "reference_dtype": "float32",
+              "rtol": 0.04, "atol": 0.35, "b_modes_by_step_and_rank": modes, "rows": observations}
+    (tmp_path / "accuracy.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    assert len(observations) == 15
+    mismatches = [row for row in observations if row["outside_tolerance"]]
+    assert not mismatches, f"FP32 logit tolerance exceeded on {len(mismatches)} rows: {mismatches}"

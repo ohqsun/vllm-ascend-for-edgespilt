@@ -12,6 +12,8 @@ def pytest_addoption(parser):
         help="Card ordinals accepted by ASCEND_RT_VISIBLE_DEVICES in this environment, edge first",
     )
     group.addoption("--edge-cloud-tp", type=int, help="Run eager, graph and native tests on this cloud TP group")
+    group.addoption("--edge-cloud-dtype", choices=("bfloat16", "float16"), default="bfloat16",
+                    help="Serving precision for both the split path and native baseline")
 
 
 def pytest_generate_tests(metafunc):
@@ -25,6 +27,11 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize("tp,graphs", cases, ids=[f"tp{n}-{'graph' if g else 'eager'}" for n, g in cases])
     else:
         metafunc.parametrize("tp", [tp or 1], ids=[f"tp{tp or 1}"])
+
+
+@pytest.fixture(scope="session")
+def edge_cloud_dtype(pytestconfig):
+    return pytestconfig.getoption("--edge-cloud-dtype")
 
 
 @pytest.fixture(scope="session")
