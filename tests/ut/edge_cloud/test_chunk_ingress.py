@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+from collections import deque
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import torch
+import zmq
+
+from vllm_ascend.edge_cloud.cloud import Cloud
+from vllm_ascend.edge_cloud.protocol import Layout, Message, Work
+from vllm_ascend.edge_cloud.transport import pack
+from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+
+class Socket:
+    def __init__(self):
+        self.messages = deque()
+        self.sent = []
+
+    def recv_multipart(self, flags):
+        assert flags == zmq.DONTWAIT
+        if not self.messages:
+            raise zmq.Again()
+        return self.messages.popleft()
+
+    def send_multipart(self, frames):
+        self.sent.append(frames)
+
+
+def setup_cloud(limit):
+    layout = Layout((1, 3), (4, 8), (3, 6))
+    model = SimpleNamespace(hf_text_config=SimpleNamespace(hidden_size=1), dtype=torch.float16)
+    rpc = Mock(return_value=[10000])
+    service = Cloud(SimpleNamespace(layout=layout, config=SimpleNamespace(model_config=model), rpc=rpc),
+                    "weights", ingress_batch=limit)
+    sock = Socket()
+    for name in ("a", "b", "c"):
+        service.open(b"p", Message("open", name, model_key="weights", length=4))
+    service.admit(sock)
+    rpc.reset_mock()
+    return service, rpc, sock
+
+
+def upload(name):
+    unit = Work(name, 0, 0, 0, 1, "prefill", True)
+    return [b"p", *pack(Message("work", name, work=unit), (bytes(2), bytes(2)))]
+
+
+def test_bounded_drain_records_real_per_request_readiness():
+    cloud, rpc, sock = setup_cloud(2)
+    sock.messages.extend(map(upload, ("a", "b", "c")))
+    cloud.receive_available(sock)
+    method, payload = rpc.call_args.args
+    assert method == "put_inputs" and [u.request for u, _ in payload] == ["a", "b"]
+    assert list(cloud.uploads) == ["a", "b"] and len(sock.messages) == 1
+    rpc.return_value = [{"a": 10, "b": 9}, {"b": 12}]
+    cloud.ready()
+    assert cloud.plan.queued == {"b"} and list(cloud.uploads) == ["a"]
+    rpc.reset_mock()
+    cloud.receive_available(sock)
+    assert rpc.call_args.args[0] == "put_input" and list(cloud.uploads) == ["a", "c"]
+
+
+def test_cancel_inside_drain_retires_staged_input_before_reuse():
+    cloud, rpc, sock = setup_cloud(8)
+    sock.messages.extend((upload("a"), [b"p", *pack(Message("cancel", "a"))], upload("b")))
+    cloud.receive_available(sock)
+    assert [call.args[0] for call in rpc.call_args_list] == ["put_input", "drop_input", "put_input"]
+    assert "a" not in cloud.ledger.sessions and list(cloud.uploads) == ["b"]
+
+
+def test_rank_rejects_duplicate_batch_before_uploading_any_member():
+    worker = SimpleNamespace(inputs={}, put_input=Mock())
+    unit = Work("r", 0, 0, 0, 1, "prefill", True)
+    with pytest.raises(ValueError, match="duplicate"):
+        SegmentWorker.put_inputs(worker, [(unit, ()), (unit, ())])
+    worker.put_input.assert_not_called()

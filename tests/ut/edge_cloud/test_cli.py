@@ -9,4 +9,5 @@ def test_cloud_and_edge_use_independent_endpoints_and_devices():
     edge = parser.parse_args(["edge", "--layout", "layout.json", "--bind", "tcp://*:7100",
                               "--cloud", "tcp://cloud:7000", "--cuts", "4", "8"])
     assert (cloud.tensor_parallel_size, cloud.memory, cloud.lease_seconds) == (2, .6, 120)
+    assert cloud.ingress_batch == 1
     assert edge.cuts == [4, 8] and edge.heartbeat_seconds == 10

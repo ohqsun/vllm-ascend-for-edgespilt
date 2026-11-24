@@ -193,6 +193,15 @@ class SegmentWorker(NPUWorker):
             ready.record()
         self.inputs[unit.request] = (pair, ready)
 
+    def put_inputs(self, items):
+        # One TP command retains the per-request allocation, broadcast order and
+        # completion event. A slow entry cannot pin a different request's buffer.
+        requests = {unit.request for unit, _ in items}
+        if len(requests) != len(items) or not requests.isdisjoint(self.inputs):
+            raise ValueError("duplicate activation upload")
+        for unit, frames in items:
+            self.put_input(unit, frames)
+
     def input_ready(self, requests):
         return {r: self.clock(self.inputs[r][1]) for r in requests
                 if r in self.inputs and self.inputs[r][1].query()}

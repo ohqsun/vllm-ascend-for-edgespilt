@@ -25,7 +25,7 @@ class Admission:
 
 
 class Cloud:
-    def __init__(self, engine, model_key, estimate=None, observe=None, lease_seconds=120):
+    def __init__(self, engine, model_key, estimate=None, observe=None, lease_seconds=120, ingress_batch=1):
         self.engine, self.key, self.layout = engine, model_key, engine.layout
         self.ledger = PageLedger(self.layout, tuple(range(self.layout.b + 1)))
         self.plan = FixedAB(self.layout, estimate, self.reserved)
@@ -33,6 +33,9 @@ class Cloud:
         if not math.isfinite(lease_seconds) or lease_seconds <= 0:
             raise ValueError("edge lease must be finite and positive")
         self.lease_seconds = lease_seconds
+        if not isinstance(ingress_batch, int) or ingress_batch < 1:
+            raise ValueError("ingress batch must be a positive integer")
+        self.ingress_batch = ingress_batch
         self.row_bytes = engine.config.model_config.hf_text_config.hidden_size * (
             engine.config.model_config.dtype.itemsize)
         self.memory = min(engine.rpc("capacity"))
@@ -91,7 +94,7 @@ class Cloud:
                 if session.last_seen < cutoff and r not in self.cancelled:
                     self.receive(sock, session.peer, Message("cancel", r), ())
 
-    def receive(self, sock, peer, msg, frames):
+    def receive(self, sock, peer, msg, frames, staged=None):
         r = msg.request
         if msg.kind == "open":
             self.open(peer, msg)
@@ -122,8 +125,48 @@ class Cloud:
         self.plan.check_singleton(unit)
         self.ledger.begin(unit)
         self.observe("ingress", unit=unit, received_ns=time.monotonic_ns())
-        self.engine.rpc("put_input", unit, frames)
-        self.uploads[r] = unit
+        if staged is None:
+            self.engine.rpc("put_input", unit, frames)
+            self.uploads[r] = unit
+        else:
+            staged.append((unit, frames))
+
+    def submit_inputs(self, staged):
+        if not staged:
+            return
+        started = time.monotonic_ns()
+        if len(staged) == 1:
+            self.engine.rpc("put_input", *staged[0])
+        else:
+            self.engine.rpc("put_inputs", tuple(staged))
+        submitted = time.monotonic_ns()
+        self.uploads.update((unit.request, unit) for unit, _ in staged)
+        self.observe("ingress_batch", requests=[unit.request for unit, _ in staged],
+                     start_ns=started, submitted_ns=submitted)
+        staged.clear()
+
+    def receive_available(self, sock):
+        staged = [] if self.ingress_batch > 1 else None
+        for _ in range(self.ingress_batch):
+            try:
+                peer, *wire = sock.recv_multipart(flags=zmq.DONTWAIT)
+            except zmq.Again:
+                break
+            try:
+                msg, frames = unpack(wire)
+            except (ValueError, msgspec.DecodeError) as exc:
+                sock.send_multipart([peer, *pack(Message("error", "invalid", detail=str(exc)))])
+                continue
+            # A close or cancellation must see the same completed submission as
+            # it would in single-message mode. No second socket reader owns state.
+            if staged and msg.kind != "work":
+                self.submit_inputs(staged)
+            try:
+                self.receive(sock, peer, msg, frames, staged)
+            except (ValueError, msgspec.DecodeError) as exc:
+                sock.send_multipart([peer, *pack(Message("error", msg.request, detail=str(exc)))])
+        if staged:
+            self.submit_inputs(staged)
 
     def ready(self):
         if not self.uploads:
@@ -197,14 +240,7 @@ class Cloud:
             while True:
                 busy = bool(self.inflight or self.uploads or self.plan.queued or self.plan.chain)
                 if sock.poll(0 if busy else min(1000, max(1, int(1000 * self.lease_seconds)))):
-                    peer, *wire = sock.recv_multipart()
-                    msg = None
-                    try:
-                        msg, frames = unpack(wire)
-                        self.receive(sock, peer, msg, frames)
-                    except (ValueError, msgspec.DecodeError) as exc:
-                        request = msg.request if msg else "invalid"
-                        sock.send_multipart([peer, *pack(Message("error", request, detail=str(exc)))])
+                    self.receive_available(sock)
                 self.retire(sock)
                 self.expire(sock)
                 self.admit(sock)

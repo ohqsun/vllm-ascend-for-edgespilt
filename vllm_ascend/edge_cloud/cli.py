@@ -44,6 +44,8 @@ def build_parser():
                       help="Supported prefix depths (counts of completed layers)")
     edge.add_argument("--prefill-chunk", type=int, help="Additional per-chunk token limit")
     cloud.add_argument("--lease-seconds", type=float, default=120)
+    cloud.add_argument("--ingress-batch", type=int, default=1,
+                       help="Maximum immediately available messages consumed before scheduling (default: 1)")
     edge.add_argument("--heartbeat-seconds", type=float, default=10)
     return parser
 
@@ -78,11 +80,13 @@ def main(argv=None):
                     revision=args.revision, hardware=engine.rpc("hardware"),
                     max_model_len=layout.max_model_len, dtype=str(engine.config.model_config.dtype),
                     tp=engine.tp, layout=layout, memory_fraction=args.memory,
-                    key=key, graph_keys=sorted(engine.graph_keys))
+                    key=key, graph_keys=sorted(engine.graph_keys),
+                    **({"ingress_batch": args.ingress_batch} if args.role == "cloud" else
+                       {"prefill_chunk": args.prefill_chunk}))
             if args.role == "cloud":
                 from vllm_ascend.edge_cloud.cloud import Cloud
                 estimate = Costs.load(args.cost_profile, engine, key) if args.cost_profile else None
-                Cloud(engine, key, estimate, observe, args.lease_seconds).serve(args.bind)
+                Cloud(engine, key, estimate, observe, args.lease_seconds, args.ingress_batch).serve(args.bind)
             else:
                 from vllm_ascend.edge_cloud.edge import Edge
                 edge = Edge(engine, key, entries, args.cloud, args.prefill_chunk, observe, args.heartbeat_seconds)
