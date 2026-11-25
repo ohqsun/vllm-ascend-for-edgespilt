@@ -29,12 +29,12 @@
         }
         return rows;
     }
-    function collect(d, ranks, wire) {
+    function collect(d, ranks, wire, hostLanes) {
         const split=d.backend==="fixed-ab", lanes=[], by={}, cols=Object.fromEntries(d.step_columns.map((v,i)=>[v,i]));
         const add=(key,a)=>{(by[key] ||= []).push(a);};
         d.actions.forEach((a,j)=>{
             add(a.stage,{s:a.start,e:a.end,kind:"action",idx:j,color:colors[a.stage],phase:a.phase});
-            if(split && a.freeze>a.prep) add("prep",{s:a.prep,e:a.freeze,kind:"prep",idx:j,color:colors.prep,phase:a.phase});
+            if(!hostLanes && split && a.freeze>a.prep) add("prep",{s:a.prep,e:a.freeze,kind:"prep",idx:j,color:colors.prep,phase:a.phase});
             if(ranks) a.ranks.forEach((r,i)=>add("rank"+i,{s:r[0],e:r[1],kind:"rank",rank:i,idx:j,color:colors[a.stage],phase:a.phase}));
         });
         if(split) {
@@ -58,7 +58,8 @@
                     if(s!=null && e!=null) add(key,{s,e,kind:key,ri,si,color:colors[key],phase:step[cols.phase]});
                 }
             }
-            lanes.push(intervalLane("端卡 · 前缀",by.prefix||[],"span"),intervalLane("端卡 · 末层",by.tail||[],"span"));
+            const edgeLabel=hostLanes?"端卡 RPC":"端卡";
+            lanes.push(intervalLane(edgeLabel+" · 前缀",by.prefix||[],"span"),intervalLane(edgeLabel+" · 末层",by.tail||[],"span"));
             lanes.push({type:"curve",title:"已发起 · 待云收包",data:outstanding(uploads),series:1,height:34,
                         description:"端已发起上传、云控制器尚未记录 ingress 的工作单元"});
         }
@@ -67,12 +68,13 @@
             (d.link_chunks||[]).forEach((c,i)=>add(c[ix.direction],{s:c[ix.start],e:c[ix.end],idx:i,kind:"link",color:colors[c[ix.direction]]}));
             for(const [key,title] of [["upload","代理 · 上行"],["download","代理 · 下行"]]) lanes.push(intervalLane(title,by[key]||[],"span"));
         }
-        if(split) lanes.push(intervalLane("CPU · 冻结选批",by.prep||[],"span"));
+        if(hostLanes) lanes.push(...hostLanes);
+        else if(split) lanes.push(intervalLane("CPU · 冻结选批",by.prep||[],"span"));
         for(const stage of split?["A1","A2","A3","B"]:["forward","sample"]) {
             const names={A1:"A1 · 第 3–4 层",A2:"A2 · 第 5–6 层",A3:"A3 · 第 7–8 层",B:"B · 第 9–27 层",forward:"原生 · forward",sample:"原生 · sample"};
             lanes.push(intervalLane(names[stage],by[stage]||[],"span"));
         }
-        if(ranks) for(let i=0;i<d.tp;i++) lanes.push(intervalLane("云卡 · rank "+i,by["rank"+i]||[],"span"));
+        if(ranks) for(let i=0;i<d.tp;i++) lanes.push(intervalLane((hostLanes?"云 NPU":"云卡")+" · rank "+i,by["rank"+i]||[],"span"));
         lanes.push(intervalLane("云组 · 内部空档",d.gaps.flatMap((g,i)=>g.kind==="internal"?[{s:g.start,e:g.end,idx:i,kind:"gap",color:colors.gap}]:[]),"gap"));
         if(split) lanes.push({type:"curve",title:"云入口 · 就绪数",data:d.queue,series:4,height:43,description:"已入队、尚未首次获选的工作单元"});
         lanes.push({type:"curve",title:"客户端 · 在途数",data:d.client_pending,series:1,height:32,description:"已提交、尚未收到最后一个 token 的请求"});
@@ -113,7 +115,8 @@
         }
     }
     class Timeline {
-        constructor(onSelect,onRange) {
+        constructor(onSelect,onRange,options={}) {
+            this.options=options;
             this.main=document.querySelector("#tracks"); this.over=document.querySelector("#overview");
             this.onSelect=onSelect; this.onRange=onRange; this.lo=0; this.hi=1; this.max=1;
             this.view="fixed-ab"; this.phase="all"; this.ranks=false; this.wire=false; this.lanes=[];
@@ -176,12 +179,17 @@
         }
         setView(view,fit=false){
             this.view=view;if(!this.pair)return;
-            this.lanes=[];this.active=view==="both"?["fixed-ab","native"]:[view];
+            this.lanes=[];this.active=view==="both"?(this.options.collect?Object.keys(this.pair):["fixed-ab","native"]):[view];
             this.max=Math.max(...this.active.map(b=>this.pair[b].duration_ms));
             for(const b of this.active){
                 const k=[b,this.ranks,this.wire].join("-");
-                if(!this.cache.has(k))this.cache.set(k,collect(this.pair[b],this.ranks,this.wire));
-                this.lanes.push({type:"header",title:bb(b)+(b==="native"?" · 完整模型":" · 固定 A→B"),height:23},...this.cache.get(k));
+                if(!this.cache.has(k)){
+                    const lanes=(this.options.collect||collect)(this.pair[b],this.ranks,this.wire);
+                    for(const lane of lanes)lane.backend=b;
+                    this.cache.set(k,lanes);
+                }
+                const title=this.options.title?this.options.title(this.pair[b],b):bb(b)+(b==="native"?" · 完整模型":" · 固定 A→B");
+                this.lanes.push({type:"header",title,height:25},...this.cache.get(k));
                 const ri=this.marked?.[b];
                 if(ri!=null){
                     const req=this.pair[b].requests[ri];
@@ -214,7 +222,7 @@
         draw(){
             if(!this.pair)return;
             const h=24+this.lanes.reduce((a,l)=>a+l.height,0),[ctx,w]=this.context(this.main,h);
-            const left=this.left=w<510?107:133;const plot=this.plotw=Math.max(15,w-left-9);
+            const left=this.left=this.options.collect?(w<510?116:158):(w<510?107:133);const plot=this.plotw=Math.max(15,w-left-9);
             const raw=(this.hi-this.lo)/Math.max(2,Math.floor(plot/95));
             const base=10**Math.floor(Math.log10(raw)), tick=[1,2,5,10].find(s=>s*base>=raw)*base;
             const ticks=[];for(let t=Math.ceil(this.lo/tick)*tick;t<=this.hi+1e-7;t+=tick)ticks.push(t);
@@ -224,12 +232,14 @@
                 l.y=y; const mid=y+l.height/2;
                 if(l.type==="header"){ctx.fillStyle="#e7efed";ctx.fillRect(0,y,w,l.height);ctx.fillStyle="#315854";ctx.fillText(l.title,5,mid);y+=l.height;continue;}
                 ctx.fillStyle=l.type==="gap"?"#fff9eb":"#fafcfb";ctx.fillRect(left,y,plot,l.height-1);
-                ctx.fillStyle="#324c55";ctx.fillText(l.title,5,l.type==="curve"?mid-5:mid);
+                ctx.fillStyle="#324c55";ctx.fillText(l.title,5,l.type==="curve"?mid-5:mid,left-10);
                 if(l.type==="curve"){ctx.fillStyle="#657a80";ctx.fillText("0 – "+l.maximum,5,mid+9);}
                 ctx.save();ctx.beginPath();ctx.rect(left,y,plot,l.height);ctx.clip();
                 ctx.strokeStyle="#dde7e4";ctx.lineWidth=.7;
                 for(const t of ticks){const x=this.x(t);ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x,y+l.height);ctx.stroke();}
-                if(l.type==="curve") {
+                if(l.type==="missing"){
+                    ctx.fillStyle="#64747b";ctx.fillText(l.description,left+6,mid,plot-12);
+                } else if(l.type==="curve") {
                     const pts=l.data, begin=Math.max(0,upper(pts,this.lo,p=>p[0])-1),end=upper(pts,this.hi,p=>p[0]);
                     for(let j=1;j<=l.series;j++){
                         const yy=n=>y+l.height-4-(l.height-8)*n/l.maximum;
@@ -241,8 +251,10 @@
                 } else {
                     const [i0,i1]=visible(l,this.lo,this.hi);
                     if(l.type==="points"){
-                        ctx.fillStyle="#225cb3";
-                        for(let j=i0;j<i1;j++)ctx.fillRect(this.x(l.entries[j].s),y+5,1,l.height-10);
+                        for(let j=i0;j<i1;j++){
+                            ctx.fillStyle=l.entries[j].color;
+                            ctx.fillRect(this.x(l.entries[j].s),y+5,1,l.height-10);
+                        }
                     } else if(i1-i0>Math.max(50,plot/4)){
                         pixels(ctx,l.entries,i0,i1,this.lo,this.hi,left,plot,y+5,l.height-10,this.phase);
                     } else for(let j=i0;j<i1;j++){const a=l.entries[j];
@@ -250,6 +262,10 @@
                         const x=this.x(a.s), ew=this.x(a.e)-x;ctx.fillStyle=a.color;ctx.fillRect(x,y+5,ew,l.height-10);
                         if(this.selection?.entry===a){ctx.strokeStyle="#111d28";ctx.lineWidth=2;ctx.strokeRect(x,y+3,ew,l.height-6);}
                     }
+                }
+                if(this.options.shadeOutside){
+                    const finish=Math.max(left,this.x(this.pair[l.backend].duration_ms));
+                    if(finish<left+plot){ctx.fillStyle="#e2e6e7";ctx.fillRect(finish,y,left+plot-finish,l.height-1);}
                 }
                 ctx.restore();y+=l.height;
             }
@@ -277,9 +293,11 @@
         hit(p){
             const lane=this.lanes.find(l=>l.type!=="header"&&p.y>=l.y&&p.y<l.y+l.height);
             if(!lane||p.x<this.left)return;const t=this.time(p.x);
+            if(this.options.shadeOutside && t>this.pair[lane.backend].duration_ms)return;
+            if(lane.type==="missing"){this.onSelect({kind:"missing",description:lane.description},lane.backend,lane.title);return;}
             if(lane.type==="curve"){
                 const idx=upper(lane.data,t,v=>v[0])-1;
-                this.onSelect({kind:"curve",s:t,e:t,point:idx>=0?lane.data[idx].slice(1):Array(lane.series).fill(0),description:lane.description},lane.backend,lane.title);
+                this.onSelect({kind:"curve",s:t,e:t,changed:idx>=0?lane.data[idx][0]:null,point:idx>=0?lane.data[idx].slice(1):Array(lane.series).fill(0),description:lane.description},lane.backend,lane.title);
                 return;
             }
             const eps=(this.hi-this.lo)*2/this.plotw,[i0,i1]=visible(lane,t-eps,t+eps);
@@ -291,5 +309,5 @@
             if(best){this.selection={entry:best};this.onSelect(best,lane.backend,lane.title);this.redraw();}
         }
     }
-    window.TraceTimeline={Timeline,colors,cutColors};
+    window.TraceTimeline={Timeline,colors,cutColors,collect,intervalLane};
 })();

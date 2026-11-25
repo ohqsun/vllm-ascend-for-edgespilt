@@ -16,8 +16,8 @@
           ><i class="signal" aria-hidden="true"><b></b><b></b><b></b><b></b></i>端云推理实验</a
         >
         <nav aria-label="报告导航">
-          <a href="#parts">耗时拆解</a><a href="#trace">请求时间线</a><a href="#matrix">全部回放</a
-          ><a href="#native">原生对照</a>
+          <a href="#trace">资源泳道</a><a href="#parts">耗时拆解</a><a href="#request">请求时间线</a
+          ><a href="#matrix">全部回放</a><a href="#native">原生对照</a>
         </nav>
         <time datetime="2026-11-25">2026.11.25</time>
       </div>
@@ -32,6 +32,7 @@
           </p>
           <div class="hero-number"><strong id="main-value"></strong><span>秒</span></div>
           <div class="hero-context"><b id="main-drop"></b><span id="main-base"></span></div>
+          <a class="lane-jump" href="#trace">查看 CPU 与云卡的逐轮对照 ↓</a>
         </div>
         <div class="hero-chart">
           <div class="chart-head">
@@ -43,6 +44,87 @@
         </div>
       </section>
       <div class="stats" id="stats"></div>
+      <section id="trace" class="section">
+        <div class="sec-head">
+          <div>
+            <p class="over">全轮实测 · PREFILL + DECODE</p>
+            <h2>CPU 与 NPU 资源泳道</h2>
+          </div>
+          <p>
+            上下两组使用同一时间刻度，各自以本轮首条请求实际提交为零点，一直画到最后一个 token
+            到达客户端。灰底表示该轮已经结束。
+          </p>
+        </div>
+        <div class="paper resource-card">
+          <div class="pickers">
+            <label>测试条件<select id="res-case"></select></label>
+            <label>实测轮次<select id="res-round"></select></label>
+            <label>原生对照 · 同轮号<select id="res-native"></select></label>
+          </div>
+          <p id="res-match" class="caption"></p>
+          <div id="res-facts" class="resource-facts"></div>
+          <div class="resource-controls">
+            <label
+              >批阶段<select id="res-phase">
+                <option value="all">全部阶段</option>
+                <option value="prefill">纯 prefill</option>
+                <option value="decode">纯 decode</option>
+                <option value="mixed">混合批</option>
+              </select></label
+            >
+            <label><input type="checkbox" id="res-ranks" checked />四个 NPU rank</label>
+            <label><input type="checkbox" id="res-wire" checked />TCP 分块</label>
+            <span id="res-status" role="status" class="caption"></span>
+          </div>
+          <div class="track-key" id="res-key" aria-label="泳道图例"></div>
+          <div class="lane-board">
+            <canvas id="overview" aria-label="两轮云卡全程概览，拖选可同步放大"></canvas>
+            <div class="plot-nav">
+              <button id="res-in" aria-label="放大资源泳道">＋</button
+              ><button id="res-out" aria-label="缩小资源泳道">−</button> <button id="res-fit">全程</button
+              ><button id="res-first">首 token 窗口</button><button id="res-cpu">放大 CPU 选批</button>
+              <label>平移<input id="res-pan" type="range" min="0" max="1000" value="0" /></label>
+              <output id="res-range"></output>
+            </div>
+            <a id="res-chosen" href="#res-detail" hidden></a>
+            <canvas
+              id="tracks"
+              tabindex="0"
+              aria-label="全轮同步资源泳道，左右键平移，加减键缩放，Home 返回全程"
+            ></canvas>
+          </div>
+          <div class="toolbar resource-actions">
+            <button id="res-gap">定位本条件最长云空档</button
+            ><button id="res-ref-gap">定位对照最长云空档</button>
+            <button id="res-cycle">查看一个 decode 批</button
+            ><button id="res-request">打开本轮 P95 请求</button>
+            <button id="res-save">下载本轮泳道数据</button>
+          </div>
+          <div class="resource-controls resource-browse">
+            <label>逐条读记录<select id="res-track"></select></label>
+            <button id="res-prev">上一条</button><button id="res-next">下一条</button>
+          </div>
+          <div id="res-detail" class="resource-detail" aria-live="polite"></div>
+          <details class="disclosure resource-notes">
+            <summary>泳道的时间边界与采集范围</summary>
+            <p>
+              <b>CPU 与端卡。</b>分段记录云主机输入 RPC、选批和 KV 表准备的墙钟区间。四端共用一张
+              910B2，前缀与末层按物理批调用去重，端侧 RPC
+              含等待和设备工作。原生服务缺少调度器内部计时。两组都有客户端提交、首末 token 接收和 TCP
+              代理打点。CPU 核心占用率与端卡内核时间均未采集。
+            </p>
+            <p>
+              <b>云 NPU。</b>每个 rank 用设备事件校准到同机单调时钟。A1、A2、A3、B 及原生 forward、sample
+              的组区间取最早开始和最晚结束。累计云时间对动作跨度求和，云覆盖在客户端窗口内取并集，内部空档是相邻覆盖区间之间的空白。点空档可查看前后动作和分段入口已有就绪工作的时长。
+            </p>
+            <p>
+              <b>链路和队列。</b>TCP 上下行展示代理实际读到写的区间，包含设定的单向 10 ms
+              延迟。分段传输激活及返回值，原生传输请求和输出流。四条队列曲线按切分点 2、4、6、8
+              顺序记录已入队、尚未获选的工作单元。批阶段过滤只筛有阶段标记的事件，覆盖与空档仍按整轮计算。
+            </p>
+          </details>
+        </div>
+      </section>
       <section id="parts" class="section">
         <div class="sec-head">
           <div>
@@ -77,7 +159,7 @@
           </article>
         </div>
       </section>
-      <section id="trace" class="section">
+      <section id="request" class="section">
         <div class="sec-head">
           <div>
             <p class="over">首 token 前的实测区间</p>
@@ -97,7 +179,8 @@
           <div class="trace-state" id="trace-state"></div>
           <div class="toolbar">
             <button id="p95">定位本轮 P95</button><button id="same">同请求对照原配置</button
-            ><button id="long-wait">最长入口等待</button><button id="gap">最大云内空档</button>
+            ><button id="long-wait">最长入口等待</button><button id="gap">最大云内空档</button
+            ><button id="to-resources">查看该轮资源泳道</button>
           </div>
           <div class="trace-grid">
             <div class="plot-box">
@@ -210,6 +293,12 @@
     </main>
     <footer class="frame"><span>Ascend · 四入口固定 A→B</span><a href="#top">返回顶部 ↑</a></footer>
     <!--__RUNS__-->
+    <script>
+      /*__TIMELINE__*/
+    </script>
+    <script>
+      /*__RESOURCES__*/
+    </script>
     <script>
       /*__APP__*/
     </script>

@@ -15,6 +15,7 @@ from ..trace_analysis.first_token import first_token_path
 from ..trace_analysis.suffix_audit import require
 from ..trace_export import SESSION_FIELDS, STEP_COLUMNS, export_trial, read_json
 from .batching_data import file_digest
+from .prefill_resources import encode_resources, resource_run
 
 # Each consecutive pair of boundaries below belongs to one request, on a shared host clock.
 BLOCK_FIELDS = ("prefix_queue", "prefix_start", "prefix_end", "upload", "ingress", "enqueued",
@@ -118,6 +119,9 @@ def collect(evidence):
     for source, attempts in sources.items():
         archive = evidence / "raw" / (source + ".tar.gz")
         require(file_digest(archive) == proof["raw_sha256"][archive.name], f"archive mismatch for {source}")
+        measure_file = evidence / (source + ".json")
+        require(file_digest(measure_file) == checksums[measure_file.name], f"modified metrics for {source}")
+        measured = {entry["round"]: entry for entry in read_json(measure_file)["rounds"]}
         with TemporaryDirectory(prefix="prefill-report-") as directory:
             root = Path(directory)
             with tarfile.open(archive) as data:
@@ -133,13 +137,15 @@ def collect(evidence):
                 ordinal = next((i for i, a in enumerate(chosen) if (a["source"], a["round"]) == (source, rep)), None)
                 require((ordinal is not None) == (row["selected"] == "True"), "round selection changed")
                 admitted = proof["receiving_first_token_before_first_request_finishes"][case][ordinal] if ordinal is not None else None
-                packed = pack_run(traced, read_json(trial / "result.json"), admitted, row, paths)
+                raw = read_json(trial / "result.json")
+                packed = pack_run(traced, raw, admitted, row, paths)
                 if ordinal is not None and backend == "fixed-ab":
                     require(packed["p95"] == cases[case]["p95_witnesses"][ordinal]["request"], "wrong P95 witness")
                 key = f"{source}/r{rep}"
                 require(key not in output, "duplicated run")
+                packed["resource_blob"] = encode_resources(resource_run(traced, raw, measured[rep], trial, root, key))
                 output[key] = packed
-                print(f"{key}: {len(packed['clients'])} requests, {len(packed['actions'])} cloud intervals", flush=True)
+                print(f"{key}: {len(packed['clients'])} requests, {len(traced['actions'])} full-round cloud intervals", flush=True)
     require(len(output) == proof["formal_rounds"] and
             sum(len(v["clients"]) for v in output.values() if v["backend"] == "fixed-ab") ==
             len(paths) == proof["reconciled_first_tokens"], "incomplete first-token traces")
@@ -154,7 +160,8 @@ def inline(data):
 def render(metadata, runs, destination):
     here = Path(__file__).parent
     html = (here / "prefill.html").read_text(encoding="utf-8")
-    for marker, filename in (("/*__STYLE__*/", "prefill.css"), ("/*__APP__*/", "prefill.js")):
+    for marker, filename in (("/*__STYLE__*/", "prefill.css"), ("/*__TIMELINE__*/", "timeline.js"),
+                             ("/*__RESOURCES__*/", "prefill_resources.js"), ("/*__APP__*/", "prefill.js")):
         require(html.count(marker) == 1, f"missing template slot {marker}")
         html = html.replace(marker, (here / filename).read_text(encoding="utf-8"))
     require(html.count("<!--__RUNS__-->") == 1, "missing data slot")
@@ -168,7 +175,9 @@ def render(metadata, runs, destination):
             f.write('<script type="application/json" id="study">' + inline(metadata) + '</script>\n')
             for i, row in enumerate(metadata["rows"]):
                 run = runs[f"{row['source']}/r{row['round']}"]
-                f.write(f'<script type="application/json" id="trial-{i}">' + inline(run) + '</script>\n')
+                request_view = {key: value for key, value in run.items() if key != "resource_blob"}
+                f.write(f'<script type="application/json" id="trial-{i}">' + inline(request_view) + '</script>\n')
+                f.write(f'<script type="application/octet-stream" id="resource-{i}">' + run["resource_blob"] + '</script>\n')
             f.write(after)
         temp.replace(destination)
     finally:

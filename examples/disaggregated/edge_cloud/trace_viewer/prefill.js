@@ -326,7 +326,7 @@
     } else if (preferred?.cut)
       id = percentile(orderOfRequests.filter((k) => run.clients[k].cut === preferred.cut));
     selectRequest(id, group);
-    if (scroll) $("trace").scrollIntoView({ block: "start" });
+    if (scroll) $("request").scrollIntoView({ block: "start" });
   }
   function selectRequest(id, group) {
     current = id;
@@ -970,6 +970,8 @@
   downloads();
   nativeView();
   openTrace(useRow("full128", 1));
+  const resources = window.PrefillResources({ study, names, useRow, held, openTrace, download });
+  $("to-resources").onclick = () => resources.open(rowIndex);
   window.addEventListener("resize", () => {
     paint();
     paintRank();

@@ -472,4 +472,4 @@ python -m examples.disaggregated.edge_cloud.trace_viewer.build_prefill \
   "$DATA" "$DATA/index.html" --figure "$DATA/ttft-overview.png"
 ```
 
-HTML 可单独复制并在浏览器中打开。它包含十种配置的正式轮次、每条请求截至首 token 的实测边界，以及同窗的云执行动作。静态 PNG 使用 Matplotlib，单独生成 HTML 时可省略 `--figure`。
+单个 HTML 内嵌十种配置的 40 轮数据，可离线打开。进入 `#trace` 选择配置和实际轮号，默认与同轮号的原生同步缩放，也可切换到 64 序列原生。泳道从客户端实际提交延伸至最后一个输出，包含 CPU 输入 RPC、选批与 KV 表准备，端卡前缀与末层 RPC，四个云 NPU rank、TCP 分块、入口队列与 TP 组内部空档。原生调度器未采集内部 CPU 时间。点区间可查原始边界、批号与成员，在 `#request` 可继续查看单请求首 token 路径。所选轮次由浏览器通过 `DecompressionStream("gzip")` 就地解压。静态 PNG 使用 Matplotlib，单独生成 HTML 时可省略 `--figure`。
