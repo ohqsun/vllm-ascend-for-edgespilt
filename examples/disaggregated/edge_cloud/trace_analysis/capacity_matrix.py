@@ -27,16 +27,19 @@ def checked_design(data, reference, native, scale):
             all(design[k] == reference["design"][k] for k in fixed), "different workload or hardware")
     require(data["case"] == design["condition"] == ("native" if native else "batch-24"), "wrong backend")
     edge = design.get("edge_layout", design["layout"])
-    base = reference["design"]["layout"]
+    base = reference["design"].get("edge_layout", reference["design"]["layout"])
     require(edge == base and tuple(edge["tokens"]) == ORIGINAL_TOKENS and
             tuple(edge["sequences"]) == ORIGINAL_SEQUENCES, "edge layout changed")
     cloud = design["layout"]
+    uploads = cloud.get("upload_tokens")
+    if uploads is None:
+        uploads = cloud["tokens"]
     budgets = ("tokens", "sequences", "upload_tokens")
     require({k: v for k, v in cloud.items() if k not in budgets} ==
             {k: v for k, v in base.items() if k not in budgets}, "changed non-batch cloud resources")
     require(cloud["tokens"] == [int(scale*t) for t in ORIGINAL_TOKENS] and
             cloud["sequences"] == [int(scale*s) for s in ORIGINAL_SEQUENCES] and
-            cloud.get("upload_tokens", cloud["tokens"]) == edge["tokens"], "wrong batch or upload limits")
+            uploads == edge["tokens"], "wrong batch or upload limits")
     if not native:
         require((design["prefill_chunk"], design["ingress_batch"], design["edge_prefix_batch"],
                  design["edge_tail_batch"]) == (24, 16, 16, 16), "changed chunk, ingress, or edge batch size")

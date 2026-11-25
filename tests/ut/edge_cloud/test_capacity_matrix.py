@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 
-from examples.disaggregated.edge_cloud.trace_analysis.capacity_matrix import count_plans
+from examples.disaggregated.edge_cloud.trace_analysis.capacity_matrix import checked_design, count_plans
 
 
 def plan(stage, phases, counts, blocked=None):
@@ -26,3 +26,18 @@ def test_capacity_counts_distinguish_absent_work_and_frozen_limits():
 def test_capacity_counts_reject_an_oversized_frozen_batch():
     with pytest.raises(ValueError, match="exceeds"):
         count_plans([plan(0, ["prefill"], [3])], {"tokens": [2], "sequences": [1]})
+
+
+def test_explicit_baseline_uses_the_physical_edge_layout():
+    edge = {"tokens": [16, 32, 48, 64], "sequences": [4, 8, 12, 16], "blocks": 65}
+    cloud = {**edge, "upload_tokens": list(edge["tokens"])}
+    design = dict(dtype="float16", tp=4, delays_ms=[10], repeats=1, warmup_round="warmup", rates=["40rps"],
+                  model="qwen", memory_fraction=0.9, visible_cards=list(range(5)), input_tokens_per_request=128,
+                  output_tokens_per_request=128, arrival_tolerance_ms={"p95": 10, "max": 50}, condition="native",
+                  edge_layout=edge, layout=cloud)
+    ref = {"design": design, "case": "native", "trace_sha256": "trace", "rounds": [{"round": 1}]}
+    checked_design(ref, ref, True, 1)
+    grown = {**cloud, "tokens": [32, 64, 96, 128], "sequences": [8, 16, 24, 32]}
+    checked_design({**ref, "design": {**design, "layout": grown}}, ref, True, 2)
+    with pytest.raises(ValueError, match="non-batch cloud resources"):
+        checked_design({**ref, "design": {**design, "layout": {**grown, "blocks": 129}}}, ref, True, 2)
