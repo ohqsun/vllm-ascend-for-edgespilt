@@ -125,6 +125,10 @@ class SegmentWorker(NPUWorker):
         spare = int(total * (1 - self.cache_config.gpu_memory_utilization))
         return max(0, free - spare - self.workspace_reserve)
 
+    def kv_cache_bytes(self):
+        layers = self.vllm_config.compilation_config.static_forward_context
+        return sum(layers[name].kv_cache.nbytes for attention in self.attn.values() for name in attention.names)
+
     def hardware(self):
         return (torch.npu.get_device_name(self.device),
                 torch_npu.__version__, torch.version.cann if hasattr(torch.version, "cann") else None,

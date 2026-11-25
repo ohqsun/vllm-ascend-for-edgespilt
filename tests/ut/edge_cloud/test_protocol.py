@@ -4,6 +4,7 @@
 import msgspec
 import pytest
 
+from vllm_ascend.edge_cloud.pages import PageLedger
 from vllm_ascend.edge_cloud.protocol import Layout, Message, Work
 
 
@@ -42,3 +43,23 @@ def test_cloud_aggregate_limits_preserve_the_negotiated_upload_size():
     for invalid in ((), (0, 8), (4, 17), (4, 8, 12)):
         with pytest.raises(ValueError, match="upload limit"):
             Layout(edge.cuts, cloud.tokens, cloud.sequences, upload_tokens=invalid)
+
+
+@pytest.mark.parametrize(("length", "sessions", "blocks"), [(256, 64, 129), (257, 3, 10)])
+def test_resident_pool_reserves_the_full_growth_of_each_session(length, sessions, blocks):
+    base = Layout((2, 4), (4, 8), (1, 2), max_model_len=length, block_size=128, blocks=2)
+    sized = base.with_resident_sessions(sessions)
+    assert base.blocks == 2 and sized.blocks == blocks
+    assert sized.with_resident_sessions(1) is sized
+    ledger = PageLedger(sized, (0, 1))
+    for i in range(sessions):
+        assert ledger.open(str(i), 0, length, (0, 1))
+    assert not ledger.open("next", 1, length, (1,))
+    ledger.release("0")
+    assert ledger.open("next", 1, length, (1,))
+
+
+@pytest.mark.parametrize("invalid", [0, -1, True, 1.5])
+def test_invalid_resident_pool_target(invalid):
+    with pytest.raises(ValueError, match="positive integer"):
+        Layout((2,), (4,), (1,)).with_resident_sessions(invalid)

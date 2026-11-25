@@ -63,6 +63,19 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     def entry_upload_limits(self) -> tuple[int, ...]:
         return self.tokens if self.upload_tokens is None else self.upload_tokens
 
+    @property
+    def pages_per_full_context(self) -> int:
+        return (self.max_model_len + self.block_size - 1) // self.block_size
+
+    def with_resident_sessions(self, sessions: int) -> "Layout":
+        """Size each layer for at least this many full contexts plus scratch page zero."""
+        if type(sessions) is not int or sessions < 1:
+            raise ValueError("KV resident sessions must be a positive integer")
+        blocks = 1 + sessions * self.pages_per_full_context
+        if blocks <= self.blocks:
+            return self
+        return msgspec.structs.replace(self, blocks=blocks)
+
     def layers(self, stage: int, depth: int) -> tuple[int, int]:
         if self.cuts[-1] >= depth - 1 or not -1 <= stage <= self.b + 1:
             raise ValueError("partition must leave a cloud suffix and an edge tail")

@@ -28,6 +28,8 @@ def build_parser():
         role.add_argument("--revision")
         role.add_argument("--model-id", help="Shared checkpoint identity for local model paths")
         role.add_argument("--dtype", default="bfloat16", choices=["float16", "bfloat16"])
+        role.add_argument("--kv-resident-sessions", type=int, metavar="N",
+                          help="Provision KV for at least N full contexts on this executor")
         role.add_argument("--device-memory-utilization", "--gpu-memory-utilization", dest="memory", type=float, default=0.9)
     for role in (edge, cloud):
         role.add_argument("--bind", required=True, help="ZeroMQ TCP bind endpoint")
@@ -67,6 +69,8 @@ def main(argv=None):
     from vllm_ascend.edge_cloud.transport import checkpoint_digest, checkpoint_key
 
     layout = Layout.load(args.layout)
+    if args.kv_resident_sessions is not None:
+        layout = layout.with_resident_sessions(args.kv_resident_sessions)
     entries = tuple(layout.cuts.index(c) for c in args.cuts) if args.role == "edge" else None
     engine = SegmentExecutor(args.model, layout, entries,
                              getattr(args, "tensor_parallel_size", 1),
@@ -83,6 +87,8 @@ def main(argv=None):
                     max_model_len=layout.max_model_len, dtype=str(engine.config.model_config.dtype),
                     tp=engine.tp, layout=layout, memory_fraction=args.memory,
                     key=key, graph_keys=sorted(engine.graph_keys),
+                    kv_full_context_capacity=(layout.blocks - 1) // layout.pages_per_full_context,
+                    kv_cache_bytes_by_rank=engine.rpc("kv_cache_bytes") if args.events else None,
                     **({"ingress_batch": args.ingress_batch} if args.role == "cloud" else
                        {"prefill_chunk": args.prefill_chunk, "edge_prefix_batch": args.edge_prefix_batch,
                         "edge_tail_batch": args.edge_tail_batch}))
