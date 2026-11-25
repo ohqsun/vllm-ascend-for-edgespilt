@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 
 from examples.disaggregated.edge_cloud.trace_analysis.analyze_run import backend_summary, split_diagnostics, stats
 from examples.disaggregated.edge_cloud.trace_analysis.edge_groups import audit_edge_calls
+from examples.disaggregated.edge_cloud.trace_analysis.first_token import first_token_path
 from examples.disaggregated.edge_cloud.trace_export import export_trial, records
 
 
@@ -66,7 +67,7 @@ def comparable_layout(layout, vary_split_kv):
     return {key: value for key, value in layout.items() if not (vary_split_kv and key == "blocks")}
 
 
-def analyze(root, native_root, *, vary_split_kv=False):
+def analyze(root, native_root, *, vary_split_kv=False, first_token_paths=False):
     from examples.disaggregated.edge_cloud.network_summary import paired_round
 
     design = json.loads((root/"design.json").read_bytes())
@@ -114,6 +115,10 @@ def analyze(root, native_root, *, vary_split_kv=False):
             detail["comparison"] = paired_round(result, native, design["tp"])
             config = result["device"]["configuration"]
             edge_config = next(records(root/"edge.jsonl"))
+            if first_token_paths:
+                detail["first_token_requests"] = [first_token_path(request) for request in trace["requests"]]
+                detail["kv_cache_bytes_by_rank"] = {"edge": edge_config.get("kv_cache_bytes_by_rank"),
+                                                    "cloud": config.get("kv_cache_bytes_by_rank")}
             for measured, intended in ((config["layout"], design["layout"]), (edge_config["layout"], edge_layout)):
                 if any(measured.get(key) != value for key, value in intended.items()):
                     raise ValueError("measured stage capacities or layout differ from the design")
@@ -142,8 +147,10 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--vary-split-kv", action="store_true",
                         help="Allow split-only KV page counts to vary against the same native run")
+    parser.add_argument("--first-token-paths", action="store_true",
+                        help="Reconcile every split TTFT with its edge, admission, transport and cloud timings")
     args = parser.parse_args()
-    result = analyze(args.root, args.native, vary_split_kv=args.vary_split_kv)
+    result = analyze(args.root, args.native, vary_split_kv=args.vary_split_kv, first_token_paths=args.first_token_paths)
     with NamedTemporaryFile("w", encoding="utf-8", delete=False, dir=args.output.parent) as stream:
         temporary = Path(stream.name)
         try:
