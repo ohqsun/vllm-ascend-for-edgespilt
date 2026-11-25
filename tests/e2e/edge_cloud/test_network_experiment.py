@@ -9,6 +9,7 @@ import re
 import time
 from argparse import Namespace
 from contextlib import ExitStack
+from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -129,11 +130,21 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     assert min(prefix_batch, tail_batch) >= 1
     assert math.isfinite(delay) and delay > 0 and repeats >= 1
     assert len(cards) >= tp + 1
-    edge_layout_path = EXAMPLE / "network-layout.json"
+    profile = pytestconfig.getoption("--edge-cloud-layout-dir")
+    edge_layout_path = Path(profile).resolve() / "edge.json" if profile else EXAMPLE / "network-layout.json"
+    layout_path = Path(profile).resolve() / "cloud.json" if profile else edge_layout_path
     edge_layout = json.loads(edge_layout_path.read_bytes())
-    layout_path, layout = edge_layout_path, edge_layout
+    layout = json.loads(layout_path.read_bytes())
     edge_sequences = pytestconfig.getoption("--edge-cloud-edge-sequence-limit")
     entry_tokens = pytestconfig.getoption("--edge-cloud-entry-tokens")
+    stage_tokens = pytestconfig.getoption("--edge-cloud-stage-tokens")
+    stage_sequences = pytestconfig.getoption("--edge-cloud-stage-sequences")
+    if profile:
+        if any((edge_sequences is not None, entry_tokens, stage_tokens, stage_sequences)):
+            raise pytest.UsageError("choose a layout directory or individual stage and entry overrides")
+        edge_cfg, cloud_cfg = Layout.load(edge_layout_path), Layout.load(layout_path)
+        assert (edge_cfg.cuts, edge_cfg.entry_upload_limits, edge_cfg.max_model_len) == (
+            cloud_cfg.cuts, cloud_cfg.entry_upload_limits, cloud_cfg.max_model_len)
     if edge_sequences is not None or entry_tokens:
         sequences = edge_layout["sequences"]
         if edge_sequences is not None:
@@ -144,8 +155,6 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
         edge_layout_path = tmp_path / "edge-layout.json"
         save(edge_layout_path, edge_layout)
         Layout.load(edge_layout_path)
-    stage_tokens = pytestconfig.getoption("--edge-cloud-stage-tokens")
-    stage_sequences = pytestconfig.getoption("--edge-cloud-stage-sequences")
     resident_sessions = pytestconfig.getoption("--edge-cloud-kv-resident-sessions")
     if stage_tokens or stage_sequences or entry_tokens:
         layout = {**layout, "tokens": stage_tokens or layout["tokens"],

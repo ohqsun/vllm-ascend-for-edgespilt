@@ -20,7 +20,7 @@ def pytest_addoption(parser):
                     help="Measure one 40 request/s trace per delay with 128 input and 128 output tokens")
     group.addoption("--edge-cloud-chunk-case",
                     choices=("native", "one-default", "one-24", "one-16",
-                             "batch-default", "batch-24", "batch-16"),
+                             "batch-default", "batch-64", "batch-24", "batch-16"),
                     help="Run one 128/128 chunk and ingress condition on a shared native comparison trace")
     group.addoption("--edge-cloud-one-way-ms", type=float, default=10.0,
                     help="Added delay in each direction for the nonzero-delay benchmark condition")
@@ -38,6 +38,7 @@ def pytest_addoption(parser):
                     help="Override the edge executor's batch-width limit, independent of cloud capacities")
     group.addoption("--edge-cloud-entry-tokens", nargs="+", type=int,
                     help="Edge entry token budgets advertised to the cloud for individual uploads")
+    group.addoption("--edge-cloud-layout-dir", help="Replay a deployment's paired edge.json and cloud.json layouts")
 
 
 def pytest_generate_tests(metafunc):

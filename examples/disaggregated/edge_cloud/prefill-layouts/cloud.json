@@ -1,0 +1,13 @@
+{
+  "cuts": [2, 4, 6, 8],
+  "tokens": [256, 512, 768, 1024],
+  "decode_tokens": [48, 96, 144, 192],
+  "sequences": [12, 24, 36, 48],
+  "upload_tokens": [128, 128, 128, 128],
+  "reserve_tokens": 4,
+  "blocks": 129,
+  "block_size": 128,
+  "max_model_len": 256,
+  "inflight": 2,
+  "graph_shapes": []
+}
