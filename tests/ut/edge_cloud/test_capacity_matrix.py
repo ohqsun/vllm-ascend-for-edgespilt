@@ -2,6 +2,15 @@
 import pytest
 
 from examples.disaggregated.edge_cloud.trace_analysis.capacity_matrix import checked_design, count_plans
+from examples.disaggregated.edge_cloud.trace_analysis.chunk_case import comparable_layout
+
+
+def test_native_comparison_only_relaxes_the_split_page_count_on_request():
+    base = {"blocks": 65, "block_size": 128, "sequences": [12, 24, 36, 48]}
+    grown = {**base, "blocks": 129}
+    assert comparable_layout(base, False) != comparable_layout(grown, False)
+    assert comparable_layout(base, True) == comparable_layout(grown, True)
+    assert comparable_layout(base, True) != comparable_layout({**grown, "block_size": 64}, True)
 
 
 def plan(stage, phases, counts, blocked=None):

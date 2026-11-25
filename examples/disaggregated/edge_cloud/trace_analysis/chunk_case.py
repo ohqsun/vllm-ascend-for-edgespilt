@@ -61,16 +61,27 @@ def correctness(result, native):
     return {**summary, "differences": discrepancies}
 
 
-def analyze(root, native_root):
+def comparable_layout(layout, vary_split_kv):
+    # The native engine allocates its own KV cache and never reads split page counts.
+    return {key: value for key, value in layout.items() if not (vary_split_kv and key == "blocks")}
+
+
+def analyze(root, native_root, *, vary_split_kv=False):
     from examples.disaggregated.edge_cloud.network_summary import paired_round
 
     design = json.loads((root/"design.json").read_bytes())
     native_design = json.loads((native_root/"design.json").read_bytes())
-    for key in ("model", "dtype", "tp", "layout", "visible_cards", "memory_fraction", "delays_ms", "repeats"):
+    if native_design["condition"] != "native":
+        raise ValueError("comparison requires a native reference")
+    vary_split_kv = vary_split_kv and design["condition"] != "native"
+    for key in ("model", "dtype", "tp", "visible_cards", "memory_fraction", "delays_ms", "repeats"):
         if design[key] != native_design[key]:
             raise ValueError(f"different comparison configuration for {key}")
+    if comparable_layout(design["layout"], vary_split_kv) != comparable_layout(native_design["layout"], vary_split_kv):
+        raise ValueError("different cloud layouts for paired replays")
     edge_layout = design.get("edge_layout", design["layout"])
-    if edge_layout != native_design.get("edge_layout", native_design["layout"]):
+    native_edge_layout = native_design.get("edge_layout", native_design["layout"])
+    if comparable_layout(edge_layout, vary_split_kv) != comparable_layout(native_edge_layout, vary_split_kv):
         raise ValueError("different edge layouts for paired replays")
     trace_hash = hashlib.sha256((root/"trace-40rps.jsonl").read_bytes()).hexdigest()
     if trace_hash != hashlib.sha256((native_root/"trace-40rps.jsonl").read_bytes()).hexdigest():
@@ -129,8 +140,10 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("native", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--vary-split-kv", action="store_true",
+                        help="Allow split-only KV page counts to vary against the same native run")
     args = parser.parse_args()
-    result = analyze(args.root, args.native)
+    result = analyze(args.root, args.native, vary_split_kv=args.vary_split_kv)
     with NamedTemporaryFile("w", encoding="utf-8", delete=False, dir=args.output.parent) as stream:
         temporary = Path(stream.name)
         try:

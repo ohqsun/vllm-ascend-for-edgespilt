@@ -16,6 +16,7 @@ import pytest
 
 from examples.disaggregated.edge_cloud.network_link import DelayLink
 from examples.disaggregated.edge_cloud.network_workload import OUTPUT_TOKENS, write_traces
+from vllm_ascend.edge_cloud.protocol import Layout
 from vllm_ascend.edge_cloud.replay import device_accounting, run_trace
 
 from .test_tcp_baseline import CLI, EXAMPLE, ports, service, wait_until
@@ -133,15 +134,21 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     layout_path, layout = edge_layout_path, edge_layout
     stage_tokens = pytestconfig.getoption("--edge-cloud-stage-tokens")
     stage_sequences = pytestconfig.getoption("--edge-cloud-stage-sequences")
+    resident_sessions = pytestconfig.getoption("--edge-cloud-kv-resident-sessions")
     if stage_tokens or stage_sequences:
-        from vllm_ascend.edge_cloud.protocol import Layout
-
         layout = {**edge_layout, "tokens": stage_tokens or edge_layout["tokens"],
                   "sequences": stage_sequences or edge_layout["sequences"],
                   "upload_tokens": edge_layout.get("upload_tokens") or edge_layout["tokens"]}
         layout_path = tmp_path / "cloud-layout.json"
         save(layout_path, layout)
         Layout.load(layout_path)
+    if resident_sessions is not None:
+        # The service CLI sizes the physical pool. Record its expected effective
+        # layouts so the experiment can verify actual rank configuration later.
+        edge_blocks = Layout.load(edge_layout_path).with_resident_sessions(resident_sessions).blocks
+        cloud_blocks = Layout.load(layout_path).with_resident_sessions(resident_sessions).blocks
+        edge_layout = {**edge_layout, "blocks": edge_blocks}
+        layout = {**layout, "blocks": cloud_blocks}
     assert layout["cuts"] == [2, 4, 6, 8]
     tokenizer = AutoTokenizer.from_pretrained(model, local_files_only=True)
     output_tokens = 128 if timeline else OUTPUT_TOKENS
@@ -150,7 +157,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     cap = None if case in (None, "native") or case.endswith("default") else int(case.split("-")[1])
     ingress = 16 if case and case.startswith("batch-") else 1
     save(tmp_path / "design.json", {"dtype": edge_cloud_dtype, "tp": tp, "layout": layout, "edge_layout": edge_layout,
-                                    "delays_ms": [delay] if case else [0, delay],
+                                    "kv_resident_sessions": resident_sessions, "delays_ms": [delay] if case else [0, delay],
                                     "repeats": repeats if case or not timeline else 1,
                                     "warmup_round": "warmup" if timeline else 0,
                                     "condition": case, "prefill_chunk": cap, "ingress_batch": ingress,
@@ -174,6 +181,8 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     cloud_cards = cards[1:1 + tp]
     common = ["--model", model, "--dtype", edge_cloud_dtype,
               "--device-memory-utilization", "0.9"]
+    if resident_sessions is not None:
+        common.extend(("--kv-resident-sessions", str(resident_sessions)))
     events = tmp_path / "cloud.jsonl"
     edge_events = tmp_path / "edge.jsonl"
     if case != "native":

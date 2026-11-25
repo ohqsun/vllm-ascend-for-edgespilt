@@ -32,6 +32,8 @@ def pytest_addoption(parser):
                     help="Cloud-only aggregate token budgets for A1, A2, A3 and B")
     group.addoption("--edge-cloud-stage-sequences", nargs="+", type=int,
                     help="Cloud-only aggregate sequence budgets for A1, A2, A3 and B")
+    group.addoption("--edge-cloud-kv-resident-sessions", type=int,
+                    help="Minimum full-context KV capacity on both split executors")
 
 
 def pytest_generate_tests(metafunc):
