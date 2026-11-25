@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>首 token 延迟优化 · 端云推理实验</title>
+    <style>
+      /*__STYLE__*/
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="frame nav">
+        <a class="brand" href="#top"
+          ><i class="signal" aria-hidden="true"><b></b><b></b><b></b><b></b></i>端云推理实验</a
+        >
+        <nav aria-label="报告导航">
+          <a href="#parts">耗时拆解</a><a href="#trace">请求时间线</a><a href="#matrix">全部回放</a
+          ><a href="#native">原生对照</a>
+        </nav>
+        <time datetime="2026-11-25">2026.11.25</time>
+      </div>
+    </header>
+    <main id="top" class="frame">
+      <section class="hero" aria-labelledby="title">
+        <div>
+          <p class="over">ASCEND 910B2 <span>/</span> QWEN3-0.6B</p>
+          <h1 id="title">首 token 延迟优化</h1>
+          <p class="intro">
+            四个端侧入口共享一组 TP4 云卡。让 128-token 输入一次完成 prefill，首 token 要等多久？
+          </p>
+          <div class="hero-number"><strong id="main-value"></strong><span>秒</span></div>
+          <div class="hero-context"><b id="main-drop"></b><span id="main-base"></span></div>
+        </div>
+        <div class="hero-chart">
+          <div class="chart-head">
+            <h2>首 token 延迟对照</h2>
+            <span>TTFT P95 · 秒</span>
+          </div>
+          <div id="hero-bars"></div>
+          <p class="caption" id="hero-note"></p>
+        </div>
+      </section>
+      <div class="stats" id="stats"></div>
+      <section id="parts" class="section">
+        <div class="sec-head">
+          <div>
+            <p class="over">分段配置 · 同一 P95 请求的路径</p>
+            <h2>首 token 的时间花在哪里</h2>
+          </div>
+          <p>每轮取第 61 快的真实请求，累加其所有 prefill 块的时间，再对三轮取均值。色段采用同一时间尺度。</p>
+        </div>
+        <div class="paper comparison">
+          <div class="legend" id="part-legend" aria-label="高亮耗时类别"></div>
+          <div id="part-bars"></div>
+          <div class="chart-foot">
+            <span id="part-hint" aria-live="polite"></span><span>选择色段可定位该配置第 1 轮的实际区间</span>
+          </div>
+        </div>
+        <div class="two">
+          <article class="paper small">
+            <h3>四个入口的 TTFT P95</h3>
+            <p class="muted">每入口每轮 16 条，请求数对应的最近秩 P95 为该轮最大值。</p>
+            <div class="cut-key">
+              <i class="dot old"></i>原配置<i class="dot new"></i>整块 128 <span>单位　秒</span>
+            </div>
+            <div id="cut-chart"></div>
+          </article>
+          <article class="paper small">
+            <h3>减少一次首 token 所需的工作</h3>
+            <div id="mechanism"></div>
+            <p class="muted">
+              旧配置把 128 拆成 24、24、24、24、24、8，每块都经历上传、入口排队、A→B
+              和回传。扩容同时作用于端和云。
+            </p>
+          </article>
+        </div>
+      </section>
+      <section id="trace" class="section">
+        <div class="sec-head">
+          <div>
+            <p class="over">首 token 前的实测区间</p>
+            <h2>沿一条请求走到首 token</h2>
+          </div>
+          <p>
+            横轴从这条请求实际提交开始。云端两条泳道分别显示同窗的全部实测动作，以及该请求各个 prefill
+            块参与的动作。
+          </p>
+        </div>
+        <div class="paper explorer">
+          <div class="pickers">
+            <label>执行配置<select id="case"></select></label
+            ><label>实测轮次<select id="round"></select></label>
+            <label>请求 · 按本轮 TTFT 排序<select id="req"></select></label>
+          </div>
+          <div class="trace-state" id="trace-state"></div>
+          <div class="toolbar">
+            <button id="p95">定位本轮 P95</button><button id="same">同请求对照原配置</button
+            ><button id="long-wait">最长入口等待</button><button id="gap">最大云内空档</button>
+          </div>
+          <div class="trace-grid">
+            <div class="plot-box">
+              <div class="plot-check"><strong id="trace-caption"></strong><span id="plot-scope"></span></div>
+              <canvas
+                id="waterfall"
+                tabindex="0"
+                aria-label="请求时间线，左右方向键选择可见事件，加减键缩放"
+              ></canvas>
+              <div class="plot-nav">
+                <button id="zin" aria-label="放大时间线">＋</button
+                ><button id="zout" aria-label="缩小时间线">−</button><button id="fit">全程</button
+                ><label>平移<input id="pan" type="range" value="0" min="0" max="1000" /></label
+                ><output id="axis-range"></output>
+              </div>
+              <p class="caption">
+                点区间查看记录，拖动画布可平移。TP4 动作来自设备计时，与上方主机时段可能重叠。
+              </p>
+            </div>
+            <aside class="inspector" aria-live="polite">
+              <h3>事件明细</h3>
+              <div id="event"></div>
+            </aside>
+          </div>
+          <details class="disclosure">
+            <summary>逐段边界与本请求参与的云动作</summary>
+            <div class="scroll" id="event-table"></div>
+          </details>
+          <div class="evidence-foot">
+            <span id="run-source" class="mono"></span><button id="save-request">下载此请求的时间戳</button>
+          </div>
+        </div>
+      </section>
+      <section id="matrix" class="section">
+        <div class="sec-head">
+          <div>
+            <p class="over">30 轮入选 / 10 轮保留</p>
+            <h2>十种配置的真实回放</h2>
+          </div>
+          <p>每种配置的前 3 个合格轮计入均值，虚线框为保留轮。点任一数值可打开那一轮的 P95 请求。</p>
+        </div>
+        <div class="paper data-card">
+          <div class="chart-head">
+            <label class="inline-label">比较指标<select id="metric"></select></label
+            ><button id="save-runs">下载逐轮 CSV</button>
+          </div>
+          <div class="scroll" id="run-table"></div>
+        </div>
+      </section>
+      <section id="native" class="section">
+        <div class="sec-head">
+          <div>
+            <p class="over">原生连续组批 · TP4</p>
+            <h2>原生并发上限如何影响长尾</h2>
+          </div>
+          <p>
+            两个原生对照都用 1,024 token 单批上限。48 序列对齐分段 B 的单批容量，64 序列对齐本次突发的会话数。
+          </p>
+        </div>
+        <div class="paper native-card">
+          <div class="chart-head">
+            <h3>64 条请求从快到慢排列</h3>
+            <label class="inline-label">回放<select id="rank-round"></select></label>
+          </div>
+          <div class="native-grid">
+            <div>
+              <div class="cut-key">
+                <i class="dot n48"></i>原生 48 序列<i class="dot native"></i>原生 64 序列
+              </div>
+              <canvas
+                id="rankplot"
+                tabindex="0"
+                aria-label="原生 TTFT 排名曲线，点击数据点打开实际请求，可用下方按钮查看第 48 和 49 个请求"
+              ></canvas>
+            </div>
+            <div id="native-story"></div>
+          </div>
+        </div>
+      </section>
+      <section id="methods" class="section">
+        <div class="sec-head">
+          <div>
+            <p class="over">devserver-swj-1 · 2026-11-25</p>
+            <h2>测量与核验</h2>
+          </div>
+        </div>
+        <div class="paper methods">
+          <div>
+            <h3>实验负载</h3>
+            <p>
+              Qwen3-0.6B，FP16 eager。一张 910B2 模拟四端，切分点为 2、4、6、8，四张云卡组成 TP4。同机 TCP
+              每个方向额外延迟 10 毫秒。每轮 64 条请求，每条输入、输出各 128 token，以标称 40 请求/秒形成一次
+              1.506 秒的有限突发。
+            </p>
+          </div>
+          <div>
+            <h3>统计口径</h3>
+            <p>
+              TTFT 为实际提交至首个输出到达客户端。ITL 取相邻输出间隔。累计云时间按各动作最早 rank 开始到最晚
+              rank 结束的跨度累加。提交偏差 P95 ≤10 毫秒、最大值 ≤50 毫秒的轮次合格。
+            </p>
+          </div>
+          <div>
+            <h3>输出与来源</h3>
+            <p id="verified"></p>
+            <button id="save-proof">下载核验记录</button>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="frame"><span>Ascend · 四入口固定 A→B</span><a href="#top">返回顶部 ↑</a></footer>
+    <!--__RUNS__-->
+    <script>
+      /*__APP__*/
+    </script>
+  </body>
+</html>

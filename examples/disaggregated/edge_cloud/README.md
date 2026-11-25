@@ -464,3 +464,12 @@ done
 从每请求 6 个块减少到 1 个块，全轮 prefill 上传单元从 384 降到 64。每轮处于 TTFT P95 的实际请求，其累计入口 FCFS 等待由 2.293 秒降至 0.091 秒。新配置全部正式回放的 32,768 个输出 token 中，有 32,768 个与 1,024 token / 48 序列的原生对照相同。
 
 对齐 64 个会话后，本次原生在 TTFT、ITL 和累计云时间上均优于整块分段。48 序列的原生对照与分段 B 的单批上限相同。64 序列的原生对照另外匹配了这次突发的 64 个驻留会话，可用于识别原生运行会话数带来的等待。分段配置都使用每层 129 个 KV 页，扩大 prefill 行预算增加了激活暂存和可用工作区的要求。
+
+在仓库根目录，将 `DATA` 指向包含 `summary.json`、`verification.json`、逐轮 CSV 和 `raw/` 的归档实验目录，用同一份数据生成离线交互页和静态对照图。
+
+```bash
+python -m examples.disaggregated.edge_cloud.trace_viewer.build_prefill \
+  "$DATA" "$DATA/index.html" --figure "$DATA/ttft-overview.png"
+```
+
+HTML 可单独复制并在浏览器中打开。它包含十种配置的正式轮次、每条请求截至首 token 的实测边界，以及同窗的云执行动作。静态 PNG 使用 Matplotlib，单独生成 HTML 时可省略 `--figure`。
