@@ -55,7 +55,9 @@ def count_plans(events, layout):
         action = event["action"]
         stage, members = action["stage"], action["members"]
         seq, tokens = len(members), sum(m["count"] for m in members)
-        seq_cap, tok_cap = layout["sequences"][stage], layout["tokens"][stage]
+        pure_decode = all(m["phase"] == "decode" for m in members)
+        limits = (layout.get("decode_tokens") or layout["tokens"]) if pure_decode else layout["tokens"]
+        seq_cap, tok_cap = layout["sequences"][stage], limits[stage]
         require(1 <= seq <= seq_cap and 1 <= tokens <= tok_cap, "frozen batch exceeds stage limits")
         bucket = counts[STAGES[stage]]
         bucket["plans"] += 1
@@ -67,7 +69,7 @@ def count_plans(events, layout):
             reason = event.get("blocked_by", {}).get("reason", "unspecified")
             bucket["decisions_leaving_head"] += 1
             bucket["head_reason_" + reason] += 1
-        if all(m["phase"] == "decode" for m in members):
+        if pure_decode:
             bucket["decode_plans"] += 1
             bucket["decode_at_sequence_cap"] += seq == seq_cap
             bucket["decode_below_cap_empty_entry"] += seq < seq_cap and head is None

@@ -250,6 +250,10 @@ class Trace:
             ranks = [[self.ms(r["s_ns"]), self.ms(r["e_ns"]), r["clock_error_ns"] / 1000,
                       r["layout_ms"], r["graph_staging_ms"], self.ms(r["f_ns"]), r["mode"]]
                      for r in record["ranks"]]
+            protected = set(plan.get("protected", ()))
+            protected_prefill = bool(protected) and any(
+                u["request"] in protected and u["phase"] == "prefill"
+                for u in plans[key[0], len(cuts) - 1]["action"]["members"])
             self.actions.append({
                 "cycle": key[0], "stage": stage, "phase": phase_name(phases), "start": self.ms(record["s_ns"]),
                 "end": self.ms(record["e_ns"]), "tokens": sum(u["count"] for u in action["members"]),
@@ -257,6 +261,7 @@ class Trace:
                 "prep": self.ms(plan["prep_ns"]), "freeze": self.ms(plan["freeze_ns"]),
                 "submit": self.ms(plan["v_ns"]), "available": self.ms(record["f_ns"]),
                 "retire": self.ms(record["omega_ns"]), "reserved_tokens": plan.get("reserved_tokens"),
+                "protected_prefill": protected_prefill,
                 "kv_pages": plan.get("kv_pages"), "layout_bytes": record.get("layout_bytes"),
             })
 

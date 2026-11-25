@@ -136,8 +136,10 @@ def analyze(root, native_root, *, vary_split_kv=False, first_token_paths=False, 
             wires = {r["request"]: r["wire_id"] for r in result["requests"]}
             step_keys = {(wires[r["id"]], index) for r in trace["requests"] for index in range(len(r["steps"]))}
             sequence_limit = edge_layout["sequences"][-1]
+            decode_tokens = edge_layout.get("decode_tokens")
             detail["edge_groups"] = audit_edge_calls(records(root/"edge.jsonl"), step_keys,
-                {k: min(v, sequence_limit) for k, v in limits.items()}, edge_layout["tokens"][-1])
+                {k: min(v, sequence_limit) for k, v in limits.items()}, edge_layout["tokens"][-1],
+                decode_tokens[-1] if decode_tokens is not None else None)
             detail.update(split_diagnostics(trace, design["layout"]))
             expected = sum(len(r["steps"]) for r in trace["requests"])
             detail["upload_groups"] = upload_groups(records(directory/"cloud.jsonl"),

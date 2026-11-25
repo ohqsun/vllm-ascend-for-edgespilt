@@ -264,6 +264,7 @@ def longest_itl(trace, layout, raw):
     # candidate whose insertion order cannot be recovered from timestamps.
     pool.sort(key=lambda row: (row[2]["ready"], row[2]["enqueued"]))
     limits = layout["tokens"] if layout else None
+    decode_limits = (layout.get("decode_tokens") or limits) if layout else None
     seqs = layout["sequences"] if layout else None
     cases, examples = {}, []
     verified = disagreements = nonfit = full_prefill = full_prefill_with_inherited = 0
@@ -291,8 +292,11 @@ def longest_itl(trace, layout, raw):
         n = a["inherited"]
         inh = sum(requests[q]["steps"][j]["count"] for q, j in a["members"][:n])
         occupied = a["tokens"]
-        remain_inh = limits[cut_index] - inh if limits else None
-        remain = limits[cut_index] - occupied if limits else None
+        pure_decode = a.get("phase") == u["phase"] == "decode"
+        candidate_limits = decode_limits if pure_decode else limits
+        suffix_limits = limits if a.get("protected_prefill") else candidate_limits
+        remain_inh = candidate_limits[cut_index] - inh if limits else None
+        remain = candidate_limits[cut_index] - occupied if limits else None
         flags = []
         if limits:
             if u["count"] > remain:
@@ -300,10 +304,11 @@ def longest_itl(trace, layout, raw):
                 flags.append("local_token_limit")
             if len(a["members"]) + 1 > seqs[cut_index]:
                 flags.append("local_sequence_limit")
-            if stage != "B" and occupied + u["count"] + a["reserved_tokens"] > limits[-1]:
+            if stage != "B" and occupied + u["count"] + a["reserved_tokens"] > suffix_limits[-1]:
                 flags.append("B_token_reservation")
             for downstream in range(cut_index + 1, len(limits)):
-                if occupied + u["count"] > limits[downstream]:
+                target_limits = suffix_limits if downstream == len(limits) - 1 else candidate_limits
+                if occupied + u["count"] > target_limits[downstream]:
                     flags.append(f"downstream_token_limit_at_cut_{cuts[downstream]}")
                 if len(a["members"]) + 1 > seqs[downstream]:
                     flags.append(f"downstream_sequence_limit_at_cut_{cuts[downstream]}")
@@ -386,6 +391,7 @@ def longest_itl(trace, layout, raw):
         "entry_wait_ms": hi - lo,
         "stage": stage,
         "stage_token_limit": limits[cut_index] if limits else None,
+        "stage_decode_token_limit": decode_limits[cut_index] if limits else None,
         "stage_sequence_limit": seqs[cut_index] if seqs else None,
         "cloud_actions_during_wait": dict(Counter(a["stage"] for a in window)),
         "stage_decisions": len(selected),

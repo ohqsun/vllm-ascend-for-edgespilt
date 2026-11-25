@@ -42,6 +42,15 @@ def test_capacity_counts_reject_an_oversized_frozen_batch():
         count_plans([plan(0, ["prefill"], [3])], {"tokens": [2], "sequences": [1]})
 
 
+def test_frozen_pure_decode_obeys_its_own_ceiling_inside_the_larger_envelope():
+    layout = {"tokens": [4, 8, 12, 16], "sequences": [3, 4, 5, 6], "decode_tokens": [1, 2, 3, 4]}
+    others = [plan(stage, ["decode"], [1]) for stage in (1, 2, 3)]
+    mixed = plan(0, ["decode", "prefill"], [1, 3])
+    assert count_plans([mixed, *others], layout)["A1"]["max_tokens"] == 4
+    with pytest.raises(ValueError, match="exceeds stage limits"):
+        count_plans([plan(0, ["decode", "decode"], [1, 1]), *others], layout)
+
+
 def test_explicit_baseline_uses_the_physical_edge_layout():
     edge = {"tokens": [16, 32, 48, 64], "sequences": [4, 8, 12, 16], "blocks": 65}
     cloud = {**edge, "upload_tokens": list(edge["tokens"])}

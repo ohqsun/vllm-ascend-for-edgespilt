@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from .analyze_run import stats
 
 
-def audit_edge_calls(events, expected_steps, limits, token_limit):
+def audit_edge_calls(events, expected_steps, limits, token_limit, decode_limit=None):
     traces = {method: {} for method in limits}
     batches = {}
     wire_ids = {wire for wire, _ in expected_steps}
@@ -26,9 +26,12 @@ def audit_edge_calls(events, expected_steps, limits, token_limit):
         if not set(keys) <= expected_steps or span[1] < span[0]:
             raise ValueError("invalid edge group interval or work")
         if event["kind"] == "edge_batch":
+            cap = token_limit
+            if decode_limit is not None and all(u["phase"] == "decode" for u in members):
+                cap = decode_limit
             if (span in batches or not 1 <= len(keys) <= limits[method]
                     or len({k[0] for k in keys}) != len(keys)
-                    or sum(u["count"] for u in members) > token_limit
+                    or sum(u["count"] for u in members) > cap
                     or (method == "edge_prefix" and len({u["entry"] for u in members}) != 1)):
                 raise ValueError("invalid edge batch membership")
             batches[span] = (method, members)

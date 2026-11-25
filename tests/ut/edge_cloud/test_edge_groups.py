@@ -36,6 +36,14 @@ def test_arrival_filter_keeps_first_valid_rounds_even_when_later_replays_are_fas
         choose_rounds(runs, 4)
 
 
+def test_audit_detects_an_edge_batch_over_its_pure_decode_ceiling():
+    units = [dict(request=name, step=0, entry=0, count=1, phase="decode") for name in ("a", "b")]
+    span = {"start_ns": 1, "end_ns": 2}
+    events = [dict(kind="edge_batch", method="edge_tail", members=units, **span)]
+    with pytest.raises(ValueError, match="invalid edge batch membership"):
+        audit_edge_calls(events, {("a", 0), ("b", 0)}, {"edge_tail": 2}, 8, 1)
+
+
 def test_rpc_audit_uses_busy_time_once_for_shared_intervals():
     worker = {"prefix_rpc_sum_ms": 20, "prefix_rpc_union_ms": 10}
     check_rpc_time(worker, {"rpc_ms": 10}, "prefix")
