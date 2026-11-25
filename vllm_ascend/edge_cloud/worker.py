@@ -301,7 +301,8 @@ class SegmentWorker(NPUWorker):
 
     def _edge_units(self, items):
         units = tuple(item[0] for item in items)
-        if not units or len(units) > self.layout.sequences[-1] or sum(u.count for u in units) > self.layout.tokens[-1]:
+        if (not units or len(units) > self.layout.sequences[-1]
+                or sum(u.count for u in units) > self.layout.batch_token_limit(-1, units)):
             raise ValueError("edge batch exceeds the configured sequence or token capacity")
         if len({u.request for u in units}) != len(units):
             raise ValueError("edge batch contains multiple steps of a session")

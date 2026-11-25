@@ -23,6 +23,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     gamma_b_ms: float | None = None
     graph_shapes: tuple[tuple[int, ...], ...] = ()  # Ordered post-step sequence lengths
     upload_tokens: tuple[int, ...] | None = None  # Per-request input rows at each entry.
+    decode_tokens: tuple[int, ...] | None = None  # Pure decode row limits inside the physical token budgets.
 
     def __post_init__(self):
         if not self.cuts or min(self.cuts) < 1 or any(
@@ -39,6 +40,12 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             not 1 <= upload <= batch for upload, batch in zip(self.entry_upload_limits, self.tokens)
         ):
             raise ValueError("each entry upload limit must fit its stage token budget")
+        if self.decode_tokens is not None and (
+            len(self.decode_tokens) != len(self.cuts)
+            or any(not 1 <= cap <= peak for cap, peak in zip(self.decode_tokens, self.tokens))
+            or any(b < a for a, b in zip(self.decode_tokens, self.decode_tokens[1:]))
+        ):
+            raise ValueError("decode token limits must fit the stage budgets and be nondecreasing")
         if not 1 <= self.reserve_tokens <= self.tokens[-1]:
             raise ValueError("invalid deep-entry reservation")
         if self.blocks < 2 or min(self.block_size, self.inflight, self.max_model_len) < 1:
@@ -47,7 +54,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
                for x in (self.gamma_a_ms, self.gamma_b_ms)):
             raise ValueError("duration budgets must be positive finite milliseconds")
         for lengths in self.graph_shapes:
-            if (not lengths or len(lengths) > min(self.sequences[-1], self.tokens[-1])
+            if (not lengths or len(lengths) > min(self.sequences[-1], self.decode_limits[-1])
                     or any(n < 1 or n > self.max_model_len for n in lengths)):
                 raise ValueError("decode graph shapes must fit batch and context limits")
 
@@ -62,6 +69,15 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     @property
     def entry_upload_limits(self) -> tuple[int, ...]:
         return self.tokens if self.upload_tokens is None else self.upload_tokens
+
+    @property
+    def decode_limits(self) -> tuple[int, ...]:
+        return self.tokens if self.decode_tokens is None else self.decode_tokens
+
+    def batch_token_limit(self, stage: int, members: tuple["Work", ...]) -> int:
+        if self.decode_tokens is None or any(unit.phase == "prefill" for unit in members):
+            return self.tokens[stage]
+        return self.decode_tokens[stage]
 
     @property
     def pages_per_full_context(self) -> int:

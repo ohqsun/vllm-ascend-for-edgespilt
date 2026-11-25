@@ -34,7 +34,7 @@ class DecodeGraphs:
         w = self.worker
         return [(s, lens) for s in w.stages if 0 <= s <= w.layout.b
                 for lens in w.layout.graph_shapes
-                if len(lens) <= min(w.layout.tokens[s], w.layout.sequences[s], w.layout.block_size)]
+                if len(lens) <= min(w.layout.decode_limits[s], w.layout.sequences[s], w.layout.block_size)]
 
     def capture(self, keys):
         w = self.worker

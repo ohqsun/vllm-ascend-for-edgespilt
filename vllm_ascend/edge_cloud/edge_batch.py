@@ -27,6 +27,7 @@ class EdgeBatchQueue:
         sequences = engine.layout.sequences[-1]
         self.limits = {"edge_prefix": min(sequences, prefix_limit), "edge_tail": min(sequences, tail_limit)}
         self.token_limit = engine.layout.tokens[-1]
+        self.decode_limit = engine.layout.decode_limits[-1]
         self.engine, self.executor, self.observe = engine, executor, observe
         self.pending = []
         self.runner = None
@@ -45,13 +46,16 @@ class EdgeBatchQueue:
         first = self.pending.pop(0)
         group = [first]
         rows = first.unit.count
+        has_prefill = first.unit.phase == "prefill"
         keep = []
         limit = self.limits[first.method]
         for item in self.pending:
             if len(group) < limit and item.key == first.key:
-                if rows + item.unit.count <= self.token_limit:
+                mixed = has_prefill or item.unit.phase == "prefill"
+                if rows + item.unit.count <= (self.token_limit if mixed else self.decode_limit):
                     group.append(item)
                     rows += item.unit.count
+                    has_prefill = mixed
                     continue
                 # A newer member of this cut cannot jump the oversized head.
                 limit = len(group)

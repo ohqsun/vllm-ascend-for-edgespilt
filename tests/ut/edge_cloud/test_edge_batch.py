@@ -8,8 +8,8 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from vllm_ascend.edge_cloud.edge_batch import EdgeBatchQueue
-from vllm_ascend.edge_cloud.protocol import Work
+from vllm_ascend.edge_cloud.edge_batch import EdgeBatchQueue, Pending
+from vllm_ascend.edge_cloud.protocol import Layout, Work
 from vllm_ascend.edge_cloud.worker import SegmentWorker
 
 
@@ -18,11 +18,21 @@ def unit(name, entry=0, count=1):
 
 
 def engine(rpc):
-    return SimpleNamespace(rpc=rpc, layout=SimpleNamespace(tokens=(2, 5), sequences=(2, 4)))
+    return SimpleNamespace(rpc=rpc, layout=Layout((2, 4), (2, 5), (2, 4)))
+
+
+def test_edge_selects_the_row_budget_from_the_ready_members():
+    layout = Layout((2,), (6,), (6,), decode_tokens=(2,))
+    queue = EdgeBatchQueue(SimpleNamespace(layout=layout), None, None, 6, 6)
+    for i, size in enumerate([1, 1, 1, 4, 1]):
+        work = Work(str(i), 0, 0, 0, size, "decode" if size == 1 else "prefill", True)
+        queue.pending.append(Pending("edge_tail", work, (), Mock(cancelled=lambda: False)))
+    groups = [[item.unit.count for item in queue._take()] for _ in range(2)]
+    assert groups == [[1, 1], [1, 4, 1]]
 
 
 def test_tail_rejects_shifted_member_boundaries_even_when_total_size_matches():
-    worker = SimpleNamespace(layout=SimpleNamespace(tokens=(4,), sequences=(2,)), width=1, dtype=torch.float16)
+    worker = SimpleNamespace(layout=Layout((2,), (4,), (2,)), width=1, dtype=torch.float16)
     worker._edge_units = lambda items: SegmentWorker._edge_units(worker, items)
     items = [(unit("a"), (bytes(1), bytes(1)), (1,), 0, None),
              (unit("b"), (bytes(3), bytes(3)), (2,), 0, None)]

@@ -63,3 +63,14 @@ def test_resident_pool_reserves_the_full_growth_of_each_session(length, sessions
 def test_invalid_resident_pool_target(invalid):
     with pytest.raises(ValueError, match="positive integer"):
         Layout((2,), (4,), (1,)).with_resident_sessions(invalid)
+
+
+@pytest.mark.parametrize("caps", [(), (0, 3), (3, 2), (2, 9)])
+def test_decode_budgets_fit_each_physical_stage(caps):
+    with pytest.raises(ValueError, match="decode token limits"):
+        Layout((2, 4), (4, 8), (4, 8), decode_tokens=caps)
+
+
+def test_graph_shape_must_fit_the_decode_budget():
+    with pytest.raises(ValueError, match="decode graph"):
+        Layout((2,), (8,), (8,), decode_tokens=(2,), graph_shapes=((1, 1, 1),))

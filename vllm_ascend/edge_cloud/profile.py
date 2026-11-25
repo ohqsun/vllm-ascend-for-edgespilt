@@ -20,6 +20,7 @@ def identity(engine, key):
         "format": 2, "checkpoint": key, "tp": engine.tp, "hardware": engine.rpc("hardware"),
         "backend": "ASCEND_PAGED_FIA", "cuts": layout.cuts, "blocks": layout.blocks,
         "token_caps": layout.tokens, "seq_caps": layout.sequences, "block_size": layout.block_size,
+        **({"decode_token_caps": layout.decode_tokens} if layout.decode_tokens is not None else {}),
         "max_model_len": layout.max_model_len, "graphs": sorted(engine.graph_keys),
     }))
 
@@ -80,10 +81,10 @@ def shapes(layout, path):
                         yield stage, [m]
     for s, cap in enumerate(layout.tokens):
         for lengths in layout.graph_shapes:
-            if len(lengths) <= min(layout.sequences[s], cap):
+            if len(lengths) <= min(layout.sequences[s], layout.decode_limits[s]):
                 yield s, [{"phase": "decode", "count": 1, "start": end - 1} for end in lengths]
         for ctx in _levels(context_limit(layout)):
-            for n in _levels(min(cap, layout.sequences[s])):
+            for n in _levels(min(layout.decode_limits[s], layout.sequences[s])):
                 yield s, [{"phase": "decode", "count": 1, "start": ctx - 1}] * n
             for q in range(1, min(cap, ctx) + 1):
                 yield s, [{"phase": "prefill", "count": q, "start": ctx - q}]
@@ -119,7 +120,7 @@ def calibrate(engine, key, args):
                 tables.append(tuple(range(next_page, next_page + pages)))
                 next_page += pages
             if (next_page > layout.blocks or len(members) > layout.sequences[stage]
-                    or sum(u.count for u in members) > layout.tokens[stage]):
+                    or sum(u.count for u in members) > layout.batch_token_limit(stage, members)):
                 continue
             samples = []
             for inherited in range((len(members) if stage else 0) + 1):

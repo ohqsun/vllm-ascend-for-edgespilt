@@ -31,6 +31,28 @@ def test_deep_reservation_forces_b_only():
     assert [p.next_action().stage for _ in range(3)] == [1, 0, 1]
 
 
+def test_prefill_capacity_preserves_fcfs_decode_limits_and_deep_reservations():
+    layout = Layout((2, 4), (6, 10), (5, 8), decode_tokens=(2, 3))
+
+    def plan(shallow, deep):
+        planner = FixedAB(layout)
+        for entry, lengths in enumerate((shallow, deep)):
+            for i, count in enumerate(lengths):
+                unit = Work(f"{entry}-{i}", 0, entry, 0, count, "decode" if count == 1 else "prefill", True)
+                planner.offer(unit, i)
+        first, suffix = planner.next_action(), planner.next_action()
+        assert (first.stage, suffix.stage, suffix.inherited) == (0, 1, len(first.members))
+        assert suffix.members[:suffix.inherited] == first.members
+        return [u.request for u in suffix.members], planner.queued
+
+    # The third decode head blocks the later prefill until the next cycle.
+    assert plan([1, 1, 1, 4], [1, 1]) == (["0-0", "0-1", "1-0"], {"0-2", "0-3", "1-1"})
+    # A pure-decode A may join a protected prefill at B.
+    assert plan([1, 1], [4]) == (["0-0", "0-1", "1-0"], set())
+    # A mixed batch fills the physical row budget at both stages.
+    assert plan([1, 4, 1, 1], [4]) == (["0-0", "0-1", "0-2", "1-0"], {"0-3"})
+
+
 def test_late_readiness_report_cannot_displace_a_reserved_b_member():
     planner = FixedAB(Layout((2, 4), (1, 2), (1, 2)))
     for name, entry, ready in (("a", 0, 1), ("reserved", 1, 10)):

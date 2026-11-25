@@ -59,7 +59,7 @@ class FixedAB:
     def offer(self, unit: Work, ready_ns: int):
         if not 0 <= unit.entry <= self.layout.b or unit.request in self.queued:
             raise ValueError("invalid or duplicate ready unit")
-        if unit.count > min(self.layout.tokens[unit.entry:]):
+        if unit.count > self.layout.batch_token_limit(unit.entry, (unit,)):
             raise ValueError("unit exceeds a downstream token limit")
         heapq.heappush(self.queues[unit.entry], (ready_ns, next(self.serial), unit))
         self.queued.add(unit.request)
@@ -79,7 +79,7 @@ class FixedAB:
     def _limits(self, stage: int, batch: Batch) -> bool:
         if len(batch) > self.layout.sequences[stage]:
             return self._blocked(stage, "sequence_limit")
-        if sum(u.count for u in batch) > self.layout.tokens[stage]:
+        if sum(u.count for u in batch) > self.layout.batch_token_limit(stage, batch):
             return self._blocked(stage, "token_limit")
         if self.reserved is not None and not all(self.reserved(u, stage) for u in batch):
             return self._blocked(stage, "kv_reservation")
@@ -106,7 +106,8 @@ class FixedAB:
 
     def _fits(self, chain: Chain, members: Batch) -> bool:
         b = self.layout.b
-        if sum(u.count for u in members) > self.layout.tokens[b] - chain.reserved_tokens:
+        b_members = members + chain.protected
+        if sum(u.count for u in members) + chain.reserved_tokens > self.layout.batch_token_limit(b, b_members):
             return self._blocked(b, "deep_entry_reservation")
         remaining = range(chain.stage, b)
         if not all(self._limits(s, members) for s in remaining):
@@ -115,7 +116,7 @@ class FixedAB:
             cost = chain.frozen_a_ms + sum(self._cost(s, members) for s in remaining)
             if cost > self.layout.gamma_a_ms:
                 return self._blocked(chain.stage, "a_duration_limit")
-        return self._b_fits(members + chain.protected)
+        return self._b_fits(b_members)
 
     def _start(self) -> Chain | None:
         b = self.layout.b
