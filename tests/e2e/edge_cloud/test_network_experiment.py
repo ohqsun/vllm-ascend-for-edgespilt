@@ -128,8 +128,20 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     assert min(prefix_batch, tail_batch) >= 1
     assert math.isfinite(delay) and delay > 0 and repeats >= 1
     assert len(cards) >= tp + 1
-    layout_path = EXAMPLE / "network-layout.json"
-    layout = json.loads(layout_path.read_bytes())
+    edge_layout_path = EXAMPLE / "network-layout.json"
+    edge_layout = json.loads(edge_layout_path.read_bytes())
+    layout_path, layout = edge_layout_path, edge_layout
+    stage_tokens = pytestconfig.getoption("--edge-cloud-stage-tokens")
+    stage_sequences = pytestconfig.getoption("--edge-cloud-stage-sequences")
+    if stage_tokens or stage_sequences:
+        from vllm_ascend.edge_cloud.protocol import Layout
+
+        layout = {**edge_layout, "tokens": stage_tokens or edge_layout["tokens"],
+                  "sequences": stage_sequences or edge_layout["sequences"],
+                  "upload_tokens": edge_layout.get("upload_tokens") or edge_layout["tokens"]}
+        layout_path = tmp_path / "cloud-layout.json"
+        save(layout_path, layout)
+        Layout.load(layout_path)
     assert layout["cuts"] == [2, 4, 6, 8]
     tokenizer = AutoTokenizer.from_pretrained(model, local_files_only=True)
     output_tokens = 128 if timeline else OUTPUT_TOKENS
@@ -137,7 +149,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
                                    output_tokens=output_tokens, rates=["40rps"] if timeline else None)
     cap = None if case in (None, "native") or case.endswith("default") else int(case.split("-")[1])
     ingress = 16 if case and case.startswith("batch-") else 1
-    save(tmp_path / "design.json", {"dtype": edge_cloud_dtype, "tp": tp, "layout": layout,
+    save(tmp_path / "design.json", {"dtype": edge_cloud_dtype, "tp": tp, "layout": layout, "edge_layout": edge_layout,
                                     "delays_ms": [delay] if case else [0, delay],
                                     "repeats": repeats if case or not timeline else 1,
                                     "warmup_round": "warmup" if timeline else 0,
@@ -160,7 +172,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     edge = f"tcp://127.0.0.1:{edge_port}"
     wire = f"tcp://127.0.0.1:{link_port}"
     cloud_cards = cards[1:1 + tp]
-    common = ["--model", model, "--layout", str(layout_path), "--dtype", edge_cloud_dtype,
+    common = ["--model", model, "--dtype", edge_cloud_dtype,
               "--device-memory-utilization", "0.9"]
     events = tmp_path / "cloud.jsonl"
     edge_events = tmp_path / "edge.jsonl"
@@ -170,9 +182,11 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
         edge_options.extend(("--edge-prefix-batch", str(prefix_batch), "--edge-tail-batch", str(tail_batch)))
         with ExitStack() as stack:
             services = [
-                stack.enter_context(service([*CLI, "cloud", *common, "--bind", cloud, "--tensor-parallel-size",
+                stack.enter_context(service([*CLI, "cloud", *common, "--layout", str(layout_path),
+                                             "--bind", cloud, "--tensor-parallel-size",
                                              str(tp), "--events", str(events), *cloud_options], cloud_cards, tmp_path, "cloud")),
-                stack.enter_context(service([*CLI, "edge", *common, "--cuts", *map(str, layout["cuts"]),
+                stack.enter_context(service([*CLI, "edge", *common, "--layout", str(edge_layout_path),
+                                             "--cuts", *map(str, layout["cuts"]),
                                              "--cloud", wire, "--bind", edge, "--events", str(edge_events), *edge_options],
                                             cards[:1], tmp_path, "edge")),
             ]

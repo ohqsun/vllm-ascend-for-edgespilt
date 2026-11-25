@@ -69,6 +69,9 @@ def analyze(root, native_root):
     for key in ("model", "dtype", "tp", "layout", "visible_cards", "memory_fraction", "delays_ms", "repeats"):
         if design[key] != native_design[key]:
             raise ValueError(f"different comparison configuration for {key}")
+    edge_layout = design.get("edge_layout", design["layout"])
+    if edge_layout != native_design.get("edge_layout", native_design["layout"]):
+        raise ValueError("different edge layouts for paired replays")
     trace_hash = hashlib.sha256((root/"trace-40rps.jsonl").read_bytes()).hexdigest()
     if trace_hash != hashlib.sha256((native_root/"trace-40rps.jsonl").read_bytes()).hexdigest():
         raise ValueError("different arrival trace")
@@ -100,6 +103,9 @@ def analyze(root, native_root):
             detail["comparison"] = paired_round(result, native, design["tp"])
             config = result["device"]["configuration"]
             edge_config = next(records(root/"edge.jsonl"))
+            for measured, intended in ((config["layout"], design["layout"]), (edge_config["layout"], edge_layout)):
+                if any(measured.get(key) != value for key, value in intended.items()):
+                    raise ValueError("measured stage capacities or layout differ from the design")
             if config["ingress_batch"] != design["ingress_batch"] or edge_config["prefill_chunk"] != design["prefill_chunk"]:
                 raise ValueError("configured cloud or edge differs from experimental condition")
             limits = {method: design.get(method + "_batch", 1) for method in ("edge_prefix", "edge_tail")}
@@ -107,9 +113,9 @@ def analyze(root, native_root):
                 raise ValueError("configured edge batching differs from experimental condition")
             wires = {r["request"]: r["wire_id"] for r in result["requests"]}
             step_keys = {(wires[r["id"]], index) for r in trace["requests"] for index in range(len(r["steps"]))}
-            sequence_limit = design["layout"]["sequences"][-1]
+            sequence_limit = edge_layout["sequences"][-1]
             detail["edge_groups"] = audit_edge_calls(records(root/"edge.jsonl"), step_keys,
-                {k: min(v, sequence_limit) for k, v in limits.items()}, design["layout"]["tokens"][-1])
+                {k: min(v, sequence_limit) for k, v in limits.items()}, edge_layout["tokens"][-1])
             detail.update(split_diagnostics(trace, design["layout"]))
             expected = sum(len(r["steps"]) for r in trace["requests"])
             detail["upload_groups"] = upload_groups(records(directory/"cloud.jsonl"),

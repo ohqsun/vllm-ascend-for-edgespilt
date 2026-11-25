@@ -28,6 +28,10 @@ def pytest_addoption(parser):
                     help="Measured replays per condition following a warm-up")
     group.addoption("--edge-cloud-prefix-batch", type=int, default=1, help="Maximum requests per edge prefix call")
     group.addoption("--edge-cloud-tail-batch", type=int, default=1, help="Maximum requests per edge final-layer call")
+    group.addoption("--edge-cloud-stage-tokens", nargs="+", type=int,
+                    help="Cloud-only aggregate token budgets for A1, A2, A3 and B")
+    group.addoption("--edge-cloud-stage-sequences", nargs="+", type=int,
+                    help="Cloud-only aggregate sequence budgets for A1, A2, A3 and B")
 
 
 def pytest_generate_tests(metafunc):
