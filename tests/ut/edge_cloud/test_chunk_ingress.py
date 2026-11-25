@@ -28,8 +28,8 @@ class Socket:
         self.sent.append(frames)
 
 
-def setup_cloud(limit):
-    layout = Layout((1, 3), (4, 8), (3, 6))
+def setup_cloud(limit, layout=None):
+    layout = layout or Layout((1, 3), (4, 8), (3, 6))
     model = SimpleNamespace(hf_text_config=SimpleNamespace(hidden_size=1), dtype=torch.float16)
     rpc = Mock(return_value=[10000])
     service = Cloud(SimpleNamespace(layout=layout, config=SimpleNamespace(model_config=model), rpc=rpc),
@@ -45,6 +45,20 @@ def setup_cloud(limit):
 def upload(name):
     unit = Work(name, 0, 0, 0, 1, "prefill", True)
     return [b"p", *pack(Message("work", name, work=unit), (bytes(2), bytes(2)))]
+
+
+def test_admission_and_upload_use_the_per_request_limit():
+    layout = Layout((1, 3), (8, 16), (3, 6), upload_tokens=(2, 4))
+    cloud, rpc, sock = setup_cloud(2, layout)
+    assert cloud.sessions["a"].ingress_bytes == 2 * 2 * cloud.row_bytes
+    unit = Work("a", 0, 0, 0, 3, "prefill", False)
+    with pytest.raises(ValueError, match="work exceeds entry budget"):
+        cloud.receive(sock, b"p", Message("work", "a", work=unit), (bytes(6), bytes(6)))
+    rpc.assert_not_called()
+    unit = Work("a", 0, 0, 0, 2, "prefill", False)
+    frames = (bytes(4), bytes(4))
+    cloud.receive(sock, b"p", Message("work", "a", work=unit), frames)
+    rpc.assert_called_once_with("put_input", unit, frames)
 
 
 def test_bounded_drain_records_real_per_request_readiness():

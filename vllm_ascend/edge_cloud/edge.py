@@ -132,7 +132,8 @@ class Edge:
             if accepted.kind != "accepted":
                 raise ValueError("missing cloud session admission")
             self.observe("edge_session_accepted", request=r, ns=time.monotonic_ns())
-            cap = min(self.chunk or self.layout.tokens[entry], self.layout.tokens[entry])
+            upload_limit = self.layout.entry_upload_limits[entry]
+            cap = min(self.chunk or upload_limit, upload_limit)
             for unit, ids in steps(req, entry, cap):
                 token = await run_step(unit, ids)
             for index in range(req.max_tokens):

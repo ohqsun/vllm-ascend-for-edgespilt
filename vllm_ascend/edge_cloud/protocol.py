@@ -22,6 +22,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     gamma_a_ms: float | None = None
     gamma_b_ms: float | None = None
     graph_shapes: tuple[tuple[int, ...], ...] = ()  # Ordered post-step sequence lengths
+    upload_tokens: tuple[int, ...] | None = None  # Per-request input rows at each entry.
 
     def __post_init__(self):
         if not self.cuts or min(self.cuts) < 1 or any(
@@ -34,6 +35,10 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             b <= a for a, b in zip(self.tokens, self.tokens[1:])
         ) or any(b < a for a, b in zip(self.sequences, self.sequences[1:])):
             raise ValueError("invalid per-stage batch limits")
+        if len(self.entry_upload_limits) != len(self.cuts) or any(
+            not 1 <= upload <= batch for upload, batch in zip(self.entry_upload_limits, self.tokens)
+        ):
+            raise ValueError("each entry upload limit must fit its stage token budget")
         if not 1 <= self.reserve_tokens <= self.tokens[-1]:
             raise ValueError("invalid deep-entry reservation")
         if self.blocks < 2 or min(self.block_size, self.inflight, self.max_model_len) < 1:
@@ -53,6 +58,10 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     @property
     def b(self) -> int:
         return len(self.cuts) - 1
+
+    @property
+    def entry_upload_limits(self) -> tuple[int, ...]:
+        return self.tokens if self.upload_tokens is None else self.upload_tokens
 
     def layers(self, stage: int, depth: int) -> tuple[int, int]:
         if self.cuts[-1] >= depth - 1 or not -1 <= stage <= self.b + 1:

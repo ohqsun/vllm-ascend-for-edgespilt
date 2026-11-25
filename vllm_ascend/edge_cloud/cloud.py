@@ -60,7 +60,7 @@ class Cloud:
         if not 0 < msg.length <= min(self.layout.max_model_len,
                                      (self.layout.blocks - 1) * self.layout.block_size):
             raise ValueError("session length cannot fit configured KV capacity")
-        ingress = min(msg.length, self.layout.tokens[msg.entry]) * 2 * self.row_bytes
+        ingress = min(msg.length, self.layout.entry_upload_limits[msg.entry]) * 2 * self.row_bytes
         if ingress > self.memory:
             raise ValueError("session activation exceeds per-rank memory budget")
         self.waiting[msg.request] = Admission(peer, msg, ingress)
@@ -119,7 +119,7 @@ class Cloud:
         unit = msg.work
         if msg.kind != "work" or unit is None or unit.request != r:
             raise ValueError("expected work for the open session")
-        if unit.entry != self.ledger.sessions[r].entry or unit.count > self.layout.tokens[unit.entry]:
+        if unit.entry != self.ledger.sessions[r].entry or unit.count > self.layout.entry_upload_limits[unit.entry]:
             raise ValueError("work exceeds entry budget")
         check_frames(frames, unit.count, self.row_bytes, 1)
         self.plan.check_singleton(unit)

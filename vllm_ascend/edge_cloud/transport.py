@@ -44,7 +44,7 @@ def checkpoint_digest(config):
 def checkpoint_key(engine, digest):
     cfg = engine.config.model_config
     identity = ("ascend-fixed-ab-v1", digest, str(cfg.dtype),
-                engine.layout.cuts, engine.layout.tokens, engine.layout.max_model_len)
+                engine.layout.cuts, engine.layout.entry_upload_limits, engine.layout.max_model_len)
     return hashlib.sha256(msgspec.json.encode(identity)).hexdigest()
 
 
