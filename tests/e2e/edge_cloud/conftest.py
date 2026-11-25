@@ -34,6 +34,8 @@ def pytest_addoption(parser):
                     help="Cloud-only aggregate sequence budgets for A1, A2, A3 and B")
     group.addoption("--edge-cloud-kv-resident-sessions", type=int,
                     help="Minimum full-context KV capacity on both split executors")
+    group.addoption("--edge-cloud-edge-sequence-limit", type=int,
+                    help="Override the edge executor's batch-width limit, independent of cloud capacities")
 
 
 def pytest_generate_tests(metafunc):

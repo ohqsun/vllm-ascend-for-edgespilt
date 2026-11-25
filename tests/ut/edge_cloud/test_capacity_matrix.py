@@ -11,6 +11,11 @@ def test_native_comparison_only_relaxes_the_split_page_count_on_request():
     assert comparable_layout(base, False) != comparable_layout(grown, False)
     assert comparable_layout(base, True) == comparable_layout(grown, True)
     assert comparable_layout(base, True) != comparable_layout({**grown, "block_size": 64}, True)
+    wider = {**grown, "sequences": [12, 24, 36, 64]}
+    assert comparable_layout(base, True) != comparable_layout(wider, True)
+    assert comparable_layout(base, True, vary_edge_width=True) == comparable_layout(wider, True, vary_edge_width=True)
+    assert comparable_layout(base, True, vary_edge_width=True) != comparable_layout(
+        {**wider, "sequences": [13, 24, 36, 64]}, True, vary_edge_width=True)
 
 
 def plan(stage, phases, counts, blocked=None):

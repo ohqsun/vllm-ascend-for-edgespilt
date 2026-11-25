@@ -62,12 +62,15 @@ def correctness(result, native):
     return {**summary, "differences": discrepancies}
 
 
-def comparable_layout(layout, vary_split_kv):
+def comparable_layout(layout, vary_split_kv, *, vary_edge_width=False):
     # The native engine allocates its own KV cache and never reads split page counts.
-    return {key: value for key, value in layout.items() if not (vary_split_kv and key == "blocks")}
+    result = {key: value for key, value in layout.items() if not (vary_split_kv and key == "blocks")}
+    if vary_edge_width:
+        result["sequences"] = result["sequences"][:-1]
+    return result
 
 
-def analyze(root, native_root, *, vary_split_kv=False, first_token_paths=False):
+def analyze(root, native_root, *, vary_split_kv=False, first_token_paths=False, vary_edge_width=False):
     from examples.disaggregated.edge_cloud.network_summary import paired_round
 
     design = json.loads((root/"design.json").read_bytes())
@@ -82,7 +85,10 @@ def analyze(root, native_root, *, vary_split_kv=False, first_token_paths=False):
         raise ValueError("different cloud layouts for paired replays")
     edge_layout = design.get("edge_layout", design["layout"])
     native_edge_layout = native_design.get("edge_layout", native_design["layout"])
-    if comparable_layout(edge_layout, vary_split_kv) != comparable_layout(native_edge_layout, vary_split_kv):
+    width = vary_edge_width and design["condition"] != "native"
+    if comparable_layout(edge_layout, vary_split_kv, vary_edge_width=width) != comparable_layout(
+        native_edge_layout, vary_split_kv, vary_edge_width=width
+    ):
         raise ValueError("different edge layouts for paired replays")
     trace_hash = hashlib.sha256((root/"trace-40rps.jsonl").read_bytes()).hexdigest()
     if trace_hash != hashlib.sha256((native_root/"trace-40rps.jsonl").read_bytes()).hexdigest():
@@ -149,8 +155,11 @@ def main():
                         help="Allow split-only KV page counts to vary against the same native run")
     parser.add_argument("--first-token-paths", action="store_true",
                         help="Reconcile every split TTFT with its edge, admission, transport and cloud timings")
+    parser.add_argument("--vary-edge-width", action="store_true",
+                        help="Allow a different last edge sequence cap against a native run with no edge executor")
     args = parser.parse_args()
-    result = analyze(args.root, args.native, vary_split_kv=args.vary_split_kv, first_token_paths=args.first_token_paths)
+    result = analyze(args.root, args.native, vary_split_kv=args.vary_split_kv, first_token_paths=args.first_token_paths,
+                     vary_edge_width=args.vary_edge_width)
     with NamedTemporaryFile("w", encoding="utf-8", delete=False, dir=args.output.parent) as stream:
         temporary = Path(stream.name)
         try:
