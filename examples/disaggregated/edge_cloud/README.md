@@ -326,3 +326,39 @@ python -m examples.disaggregated.edge_cloud.trace_viewer.build_batching \
 python -m examples.disaggregated.edge_cloud.trace_viewer.package_batching \
   "$DATA" "$DATA/index.html" "$DATA/../ascend-edge-batching-20261124-with-logs.zip"
 ```
+
+### 云侧逐级合批容量对照
+
+`--edge-cloud-stage-tokens` 和 `--edge-cloud-stage-sequences` 按 A1、A2、A3、B 顺序设置云侧聚合上限。端进程继续读取 `network-layout.json`，云进程的 `upload_tokens` 保存相同的单请求上传额度。可在 `design.json` 和实际服务输出的 `configuration` 事件中核对两侧配置。原生参照取当档 B 的 token 与序列上限，保留原生连续组批。
+
+在五卡 Ascend 环境中，从仓库根目录运行下面的 2× 对照。`MODEL` 指向本机 Qwen3-0.6B 权重目录。两组均先预热，再回放同一条 128/128 请求轨迹四次。
+
+```bash
+RUN=$(mktemp -d)
+caps=(--edge-cloud-stage-tokens 32 64 96 128 --edge-cloud-stage-sequences 8 16 24 32)
+for mode in native batch-24; do
+  edge=()
+  if [[ "$mode" == batch-24 ]]; then
+    edge=(--edge-cloud-prefix-batch 16 --edge-cloud-tail-batch 16)
+  fi
+  python -m pytest -s -q tests/e2e/edge_cloud/test_network_experiment.py \
+    --edge-cloud-model "$MODEL" --edge-cloud-devices 0,1,2,3,4 --edge-cloud-tp 4 \
+    --edge-cloud-dtype float16 --edge-cloud-chunk-case "$mode" --edge-cloud-repeats 4 \
+    "${caps[@]}" "${edge[@]}" --basetemp="$RUN/$mode"
+done
+```
+
+### 910B2 云侧逐级合批容量实测
+
+2026-11-25 在同一张端卡和同一组 TP4 云卡上比较四档容量。四个入口各提交 16 条输入和输出均为 128 token 的请求，单向链路时延为 10 ms。每档的原生完整模型使用与当档 B 相同的 token 与序列上限。每组预热后正式回放四轮，按到达偏差取最先合格的三轮。
+
+| 上限 | 累计分段云时间 s | 相对 1× 降幅 | 同档原生云时间 s | 纯 decode 的 B 条/批 | 分段 TTFT P95 s | 分段 ITL P95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1× | 54.11 | 0.0% | 46.58 | 13.39 | 41.32 | 300.9 |
+| 1.5× | 47.78 | 11.7% | 34.59 | 14.71 | 34.67 | 227.6 |
+| 2× | 44.66 | 17.5% | 25.37 | 15.13 | 30.81 | 226.1 |
+| 3× | 43.19 | 20.2% | 23.42 | 15.42 | 28.93 | 222.2 |
+
+从 2× 再放宽到 3× 只多节省 1.47 秒（3.3%）。B 的纯 decode 批从 1× 的平均 13.39 条增至 3× 的 15.42 条，3× 三轮峰值为 21 条。相同上限下，原生一次纯 decode 前向平均包含 30.05 条。
+
+恢复 1× 后的三轮均值为 54.39 秒。3× 的端侧共享末层最多接纳 32 个该长度的会话。四档用于估计性能的 768 个请求次有 98,304 个输出 token，全部与各自容量匹配的原生输出一致。
