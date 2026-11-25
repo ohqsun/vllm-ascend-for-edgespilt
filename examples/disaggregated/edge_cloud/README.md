@@ -362,3 +362,43 @@ done
 从 2× 再放宽到 3× 只多节省 1.47 秒（3.3%）。B 的纯 decode 批从 1× 的平均 13.39 条增至 3× 的 15.42 条，3× 三轮峰值为 21 条。相同上限下，原生一次纯 decode 前向平均包含 30.05 条。
 
 恢复 1× 后的三轮均值为 54.39 秒。3× 的端侧共享末层最多接纳 32 个该长度的会话。四档用于估计性能的 768 个请求次有 98,304 个输出 token，全部与各自容量匹配的原生输出一致。
+
+### 64 会话低 TTFT 配置
+
+在一张端卡共享四个入口的 64 条 128/128 突发请求上，原布局每层有 65 页。页 0 保留，每个请求的完整增长需要 2 页，端卡共享末层只能同时接纳 32 条。把端和云均调到 129 页后，只扩 KV 就把 TTFT P95 从 29.14 秒降到 4.01 秒。
+
+以下端云配对布局对应本轮 TTFT P95 最低且逐 token 与原生一致的配置。三轮均值为 3.95 秒，ITL P95 为 269.6 毫秒，原布局的 ITL P95 为 220.0 毫秒。四入口 prefill 每块最多 24/24/24/24 个 token，云侧 B 上限为 192 token 和 48 条序列。[端侧布局](ttft-layouts/edge.json) · [云侧布局](ttft-layouts/cloud.json)
+
+在前文的五卡容器中，逻辑卡 0 给端，逻辑卡 1–4 给 TP4 云。按前文设置每个终端的 `MODEL`、`EXAMPLE` 和新的 `RUN` 目录。云和端分别执行对应命令。以下直连服务使用本地 TCP，带单向 10 毫秒中继的测量由后面的回放用例启动。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=1,2,3,4 VLLM_WORKER_MULTIPROC_METHOD=spawn \
+  vllm-ascend-edge-cloud cloud --model "$MODEL" --dtype float16 \
+    --layout "$EXAMPLE/ttft-layouts/cloud.json" --kv-resident-sessions 64 \
+    --tensor-parallel-size 4 --ingress-batch 16 --device-memory-utilization 0.9 \
+    --bind 'tcp://*:7000' --events "$RUN/cloud.jsonl"
+```
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0 VLLM_WORKER_MULTIPROC_METHOD=spawn \
+  vllm-ascend-edge-cloud edge --model "$MODEL" --dtype float16 \
+    --layout "$EXAMPLE/ttft-layouts/edge.json" --kv-resident-sessions 64 \
+    --cuts 2 4 6 8 --prefill-chunk 24 --edge-prefix-batch 16 --edge-tail-batch 16 \
+    --device-memory-utilization 0.9 --cloud tcp://127.0.0.1:7000 \
+    --bind 'tcp://*:7100' --events "$RUN/edge.jsonl"
+```
+
+换用其他上下文长度或设备时，`--kv-resident-sessions N` 取现有布局页数与 `1 + N × ceil(max_model_len / block_size)` 的较大值。每个 rank 在启动时核对内存预算。这里额外占用的 KV 为端卡 288 MiB、每张云卡 200 MiB。启动日志中的 `kv_full_context_capacity` 和 `kv_cache_bytes_by_rank` 分别给出容量及张量实际字节数。四台独立物理端可分别按各自并发指定 N，共用的云端按总并发配置。
+
+复现这条负载时，在本仓库根目录用新的输出目录运行。测试每个入口提交 16 条请求，并为每个新服务先预热。
+
+```bash
+python -m pytest -q -s tests/e2e/edge_cloud/test_network_experiment.py \
+  --edge-cloud-model "$MODEL" --edge-cloud-devices 0,1,2,3,4 --edge-cloud-tp 4 \
+  --edge-cloud-dtype float16 --edge-cloud-one-way-ms 10 --edge-cloud-repeats 4 \
+  --edge-cloud-stage-tokens 48 96 144 192 --edge-cloud-stage-sequences 12 24 36 48 \
+  --edge-cloud-entry-tokens 24 32 48 64 \
+  --edge-cloud-kv-resident-sessions 64 --edge-cloud-prefix-batch 16 \
+  --edge-cloud-tail-batch 16 --edge-cloud-chunk-case batch-24 \
+  --basetemp="$RUN/ttft-split"
+```
