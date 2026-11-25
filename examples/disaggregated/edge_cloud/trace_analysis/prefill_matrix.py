@@ -19,6 +19,7 @@ CASES = {
     "baseline": ("original", 24), "restore": ("original", 24), "native-192": ("original", None),
     "wide24": ("large", 24), "half64": ("large", 64), "full128": ("large", 128),
     "native1024": ("large", None), "compact48": ("compact", 48), "native-compact": ("compact", None),
+    "native64": ("large", None),
 }
 ORIGINAL_TOKENS = [48, 96, 144, 192]
 SEQUENCES = [12, 24, 36, 48]
@@ -26,7 +27,7 @@ SHARED = ("model", "dtype", "tp", "visible_cards", "memory_fraction", "delays_ms
           "repeats", "input_tokens_per_request", "output_tokens_per_request", "warmup_round", "arrival_tolerance_ms")
 
 
-def check_design(data, reference, profile, chunk):
+def check_design(data, reference, profile, chunk, *, native_64=False):
     design = data["design"]
     require(data["trace_sha256"] == reference["trace_sha256"] and
             all(design[k] == reference["design"][k] for k in SHARED), "changed trace, hardware or workload")
@@ -37,7 +38,9 @@ def check_design(data, reference, profile, chunk):
         "original": ([24, 32, 48, 64], [24, 32, 48, 64]),
     }[profile]
     cloud, edge = design["layout"], design["edge_layout"]
-    require((cloud["tokens"], cloud["sequences"]) == (peak, SEQUENCES)
+    sequences = [*SEQUENCES[:-1], 64] if native_64 else SEQUENCES
+    require(not native_64 or (chunk is None and profile == "large"), "64-sequence reference must be native")
+    require((cloud["tokens"], cloud["sequences"]) == (peak, sequences)
             and (edge["tokens"], edge["sequences"]) == (edge_tokens, [4, 8, 12, 16]), "wrong stage capacity")
     for layout, decode in ((cloud, ORIGINAL_TOKENS), (edge, [24, 32, 48, 64])):
         require(layout["cuts"] == [2, 4, 6, 8] and layout["upload_tokens"] == uploads, "wrong upload agreement")
@@ -81,7 +84,7 @@ def summarize(directory):
         extras = sorted(directory.glob(name + "-extra[0-9]*.json"), key=lambda p: int(p.stem.rsplit("-extra", 1)[1]))
         for path in [directory / (name + ".json"), *extras]:
             data = json.loads(path.read_bytes())
-            check_design(data, reference, profile, chunk)
+            check_design(data, reference, profile, chunk, native_64=name == "native64")
             source, rows = path.stem, data["rounds"]
             require([r["round"] for r in rows] == list(range(1, data["design"]["repeats"]+1)), "missing replay")
             repeats.append((source, rows))
