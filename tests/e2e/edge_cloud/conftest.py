@@ -36,6 +36,8 @@ def pytest_addoption(parser):
                     help="Minimum full-context KV capacity on both split executors")
     group.addoption("--edge-cloud-edge-sequence-limit", type=int,
                     help="Override the edge executor's batch-width limit, independent of cloud capacities")
+    group.addoption("--edge-cloud-entry-tokens", nargs="+", type=int,
+                    help="Edge entry token budgets advertised to the cloud for individual uploads")
 
 
 def pytest_generate_tests(metafunc):

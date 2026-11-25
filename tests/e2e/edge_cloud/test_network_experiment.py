@@ -133,15 +133,21 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
     edge_layout = json.loads(edge_layout_path.read_bytes())
     layout_path, layout = edge_layout_path, edge_layout
     edge_sequences = pytestconfig.getoption("--edge-cloud-edge-sequence-limit")
-    if edge_sequences is not None:
-        edge_layout = {**edge_layout, "sequences": [*edge_layout["sequences"][:-1], edge_sequences]}
+    entry_tokens = pytestconfig.getoption("--edge-cloud-entry-tokens")
+    if edge_sequences is not None or entry_tokens:
+        sequences = edge_layout["sequences"]
+        if edge_sequences is not None:
+            sequences = [*sequences[:-1], edge_sequences]
+        edge_layout = {**edge_layout, "sequences": sequences}
+        if entry_tokens:
+            edge_layout.update(tokens=entry_tokens, upload_tokens=entry_tokens)
         edge_layout_path = tmp_path / "edge-layout.json"
         save(edge_layout_path, edge_layout)
         Layout.load(edge_layout_path)
     stage_tokens = pytestconfig.getoption("--edge-cloud-stage-tokens")
     stage_sequences = pytestconfig.getoption("--edge-cloud-stage-sequences")
     resident_sessions = pytestconfig.getoption("--edge-cloud-kv-resident-sessions")
-    if stage_tokens or stage_sequences:
+    if stage_tokens or stage_sequences or entry_tokens:
         layout = {**layout, "tokens": stage_tokens or layout["tokens"],
                   "sequences": stage_sequences or layout["sequences"],
                   "upload_tokens": edge_layout.get("upload_tokens") or edge_layout["tokens"]}
