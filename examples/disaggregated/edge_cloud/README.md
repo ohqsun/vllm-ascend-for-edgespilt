@@ -402,3 +402,65 @@ python -m pytest -q -s tests/e2e/edge_cloud/test_network_experiment.py \
   --edge-cloud-tail-batch 16 --edge-cloud-chunk-case batch-24 \
   --basetemp="$RUN/ttft-split"
 ```
+
+### Prefill 批容量与首 token 延迟
+
+在 64 会话五卡部署中，原布局对 128-token prompt 需要 6 次端云往返。将含 prefill 批次的 A1/A2/A3/B 物理容量设为 256/512/768/1,024 个 token，四入口可各自上传最多 128 个 token。原生对照使用相同的 1,024 token 与 48 序列上限。[端侧布局](prefill-layouts/edge.json) · [云侧布局](prefill-layouts/cloud.json)
+
+布局的 `tokens` 决定物理行数预算。可选的 `decode_tokens` 限制纯 decode 批次的行数。端和云逐批按实际成员阶段选择额度，混合批使用物理行数预算，序列数和 KV 接纳仍分别检查。A 的接纳会检查全部剩余段，B 的预算计入预留的最深入口成员。使用耗时标定时，应为这份布局重新运行 `profile`。两个布局的分段聚合额度可以不同，握手要求各自声明的入口单请求上传额度相同。
+
+在前文的五卡容器中设置 `MODEL`、`EXAMPLE` 和新的 `RUN` 目录。在两个终端分别运行云和端。这里通过 TCP 直连，单向 10 毫秒的中继由回放测试启动。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=1,2,3,4 VLLM_WORKER_MULTIPROC_METHOD=spawn \
+  vllm-ascend-edge-cloud cloud --model "$MODEL" --dtype float16 \
+    --layout "$EXAMPLE/prefill-layouts/cloud.json" --kv-resident-sessions 64 \
+    --tensor-parallel-size 4 --ingress-batch 16 --device-memory-utilization 0.9 \
+    --bind 'tcp://*:7000' --events "$RUN/cloud.jsonl"
+```
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0 VLLM_WORKER_MULTIPROC_METHOD=spawn \
+  vllm-ascend-edge-cloud edge --model "$MODEL" --dtype float16 \
+    --layout "$EXAMPLE/prefill-layouts/edge.json" --kv-resident-sessions 64 \
+    --cuts 2 4 6 8 --edge-prefix-batch 16 --edge-tail-batch 16 \
+    --device-memory-utilization 0.9 --cloud tcp://127.0.0.1:7000 \
+    --bind 'tcp://*:7100' --events "$RUN/edge.jsonl"
+```
+
+端进程默认按入口上传额度切块。对于 128-token 输入，上述命令只上传一次 prompt。增加 `--prefill-chunk 64` 时分两次，设为 24 时分六次。输入长于 128 时照常分块，每个请求只有最后一个 prefill 块产生首 token。
+
+在仓库根目录，以相同布局和网络时延回放三种分块与原生基线。测试中原生与分段配置各使用一套新服务。
+
+```bash
+PROFILE="$EXAMPLE/prefill-layouts"
+for MODE in batch-default batch-64 batch-24 native; do
+  EDGE=()
+  if [[ "$MODE" != native ]]; then
+    EDGE=(--edge-cloud-kv-resident-sessions 64 --edge-cloud-prefix-batch 16 --edge-cloud-tail-batch 16)
+  fi
+  python -m pytest -q -s tests/e2e/edge_cloud/test_network_experiment.py \
+    --edge-cloud-model "$MODEL" --edge-cloud-devices 0,1,2,3,4 --edge-cloud-tp 4 \
+    --edge-cloud-dtype float16 --edge-cloud-one-way-ms 10 --edge-cloud-repeats 4 \
+    --edge-cloud-layout-dir "$PROFILE" --edge-cloud-chunk-case "$MODE" \
+    "${EDGE[@]}" --basetemp="$RUN/$MODE" || exit 1
+done
+```
+
+#### 910B2 五卡实测结果
+
+在一张端卡、四张 TP4 云卡、单向 TCP 增加 10 毫秒的实验中，以相同轨迹在 1.506 秒内提交四入口共 64 条 128/128 请求。每组先预热，表中各项先对每轮计算，再对最先合格的三轮取均值。到达偏差的入选门槛为 P95 ≤10 毫秒、最大值 ≤50 毫秒。
+
+| 配置与分块上限 | TTFT P95（秒） | ITL P95（毫秒） | 累计云时间（秒） |
+| --- | ---: | ---: | ---: |
+| 此前配置，24 | 3.976 | 273.5 | 25.26 |
+| 原云容量，48 | 3.572 | 268.9 | 24.27 |
+| 扩大 prefill 容量，24 | 1.905 | 266.4 | 22.88 |
+| 扩大 prefill 容量，64 | 0.819 | 262.5 | 22.10 |
+| 扩大 prefill 容量，128 | 0.527 | 271.2 | 22.57 |
+| 原生 1,024 token / 48 序列 | 9.960 | 92.1 | 22.25 |
+| 原生 1,024 token / 64 序列 | 0.350 | 91.9 | 12.48 |
+
+从每请求 6 个块减少到 1 个块，全轮 prefill 上传单元从 384 降到 64。每轮处于 TTFT P95 的实际请求，其累计入口 FCFS 等待由 2.293 秒降至 0.091 秒。新配置全部正式回放的 32,768 个输出 token 中，有 32,768 个与 1,024 token / 48 序列的原生对照相同。
+
+对齐 64 个会话后，本次原生在 TTFT、ITL 和累计云时间上均优于整块分段。48 序列的原生对照与分段 B 的单批上限相同。64 序列的原生对照另外匹配了这次突发的 64 个驻留会话，可用于识别原生运行会话数带来的等待。分段配置都使用每层 129 个 KV 页，扩大 prefill 行预算增加了激活暂存和可用工作区的要求。
