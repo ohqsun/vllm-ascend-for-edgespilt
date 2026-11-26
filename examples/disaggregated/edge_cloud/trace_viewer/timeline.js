@@ -70,13 +70,16 @@
         }
         if(hostLanes) lanes.push(...hostLanes);
         else if(split) lanes.push(intervalLane("CPU · 冻结选批",by.prep||[],"span"));
-        for(const stage of split?["A1","A2","A3","B"]:["forward","sample"]) {
-            const names={A1:"A1 · 第 3–4 层",A2:"A2 · 第 5–6 层",A3:"A3 · 第 7–8 层",B:"B · 第 9–27 层",forward:"原生 · forward",sample:"原生 · sample"};
-            lanes.push(intervalLane(names[stage],by[stage]||[],"span"));
-        }
+        const stages = split ? d.cuts.map((cut,i) => {
+            const last = i === d.cuts.length - 1;
+            const stage = last ? "B" : "A" + (i + 1);
+            const end = last ? (d.model_depth ?? 28) - 1 : d.cuts[i + 1];
+            return [stage, stage + " · 第 " + (cut + 1) + "–" + end + " 层"];
+        }) : [["forward","原生 · forward"],["sample","原生 · sample"]];
+        for(const [stage,label] of stages) lanes.push(intervalLane(label,by[stage]||[],"span"));
         if(ranks) for(let i=0;i<d.tp;i++) lanes.push(intervalLane((hostLanes?"云 NPU":"云卡")+" · rank "+i,by["rank"+i]||[],"span"));
         lanes.push(intervalLane("云组 · 内部空档",d.gaps.flatMap((g,i)=>g.kind==="internal"?[{s:g.start,e:g.end,idx:i,kind:"gap",color:colors.gap}]:[]),"gap"));
-        if(split) lanes.push({type:"curve",title:"云入口 · 就绪数",data:d.queue,series:4,height:43,description:"已入队、尚未首次获选的工作单元"});
+        if(split) lanes.push({type:"curve",title:"云入口 · 就绪数",data:d.queue,series:d.cuts.length,queue:true,height:43,description:"已入队、尚未首次获选的工作单元"});
         lanes.push({type:"curve",title:"客户端 · 在途数",data:d.client_pending,series:1,height:32,description:"已提交、尚未收到最后一个 token 的请求"});
         for(const l of lanes) {
             l.backend=d.backend;
@@ -243,7 +246,7 @@
                     const pts=l.data, begin=Math.max(0,upper(pts,this.lo,p=>p[0])-1),end=upper(pts,this.hi,p=>p[0]);
                     for(let j=1;j<=l.series;j++){
                         const yy=n=>y+l.height-4-(l.height-8)*n/l.maximum;
-                        ctx.strokeStyle=l.series===1?colors.pending:cutColors[j-1];ctx.lineWidth=1.3;ctx.beginPath();
+                        ctx.strokeStyle=l.series===1&&!l.queue?colors.pending:cutColors[j-1];ctx.lineWidth=1.3;ctx.beginPath();
                         let prev=0;ctx.moveTo(left,yy(prev));
                         for(let i=begin;i<end;i++){const p=pts[i],x=Math.max(left,this.x(p[0]));ctx.lineTo(x,yy(prev));prev=p[j];ctx.lineTo(x,yy(prev));}
                         ctx.lineTo(left+plot,yy(prev));ctx.stroke();

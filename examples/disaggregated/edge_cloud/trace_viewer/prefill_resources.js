@@ -12,15 +12,17 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
     element.textContent = text;
     return element;
   };
-  const roles = { primary: "当前条件", reference: "原生对照" };
-  const nativeCases = study.order.filter((c) => study.cases[c].effective_chunk == null);
-  const id = (row) => row.source + "/r" + row.round;
-  const runLabel = (row) => names[row.condition] + " · R" + row.round + (held(row) ? "（保留）" : "");
+  const comparison = study.resourceComparison;
+  const roles = { primary: "当前条件", reference: comparison ? "对照条件" : "原生对照" };
+  const nativeCases = comparison?.choices ?? study.order.filter((c) => study.cases[c].effective_chunk == null);
+  const id = (row) => row.run ?? row.source + "/r" + row.round;
+  const roundLabel = (row) => row.label ?? "R" + row.round;
+  const runLabel = (row) => names[row.condition] + " · " + roundLabel(row) + (held(row) ? "（保留）" : "");
   const phaseNames = { prefill: "纯 prefill", decode: "纯 decode", mixed: "混合批" };
   const cpu = "#976245",
     tables = "#aa7830",
     input = "#83669b";
-  const nativeMatch = {
+  const nativeMatch = comparison?.match ?? {
     baseline: "native-192",
     restore: "native-192",
     compact48: "native-compact",
@@ -123,7 +125,7 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
       const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
       const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
       const d = await new Response(stream).json();
-      if (d.run !== id(row) || d.trace_sha256 !== study.proof.trace_sha256)
+      if (d.run !== id(row) || d.trace_sha256 !== (row.sha256 ?? study.proof.trace_sha256))
         throw Error("泳道数据与运行索引不一致");
       return d;
     })();
@@ -139,15 +141,17 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
     $("round").replaceChildren(
       ...study.rows
         .filter((r) => r.condition === condition)
-        .map((r) => new Option("R" + r.round + " · " + (held(r) ? "保留" : "入选"), r.round)),
+        .map((r) => new Option(roundLabel(r) + " · " + (r.condition === "native" ? "历史" : held(r) ? "保留" : "入选"), r.round)),
     );
     $("round").value = String(round);
+    if ($("round").selectedIndex < 0) $("round").selectedIndex = 0;
     for (const option of $("native").options) option.disabled = option.value === condition;
     if ($("native").value === condition) $("native").value = "auto";
   }
 
   function comparisonText(a, b) {
     if (!b) return "正在查看当前条件的单轮实测。";
+    if (comparison) return a.condition === "native" || b.condition === "native" ? comparison.nativeNote : comparison.note;
     let criterion;
     if (a.condition.startsWith("native")) criterion = "两组原生的 token / 序列上限见配置名";
     else if (b.condition === "native64") criterion = "原生 64 序列对齐分段的 64 个驻留会话";
@@ -247,8 +251,11 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
         [colors.prefix, "端前缀"],
         [colors.tail, "端末层"],
       );
-      for (const s of ["A1", "A2", "A3", "B"]) key.push([colors[s], s]);
-      pair.primary.cuts.forEach((cut, i) => key.push([cutColors[i], "队列 c=" + cut]));
+      const layouts = Object.values(pair).filter((d) => d.backend === "fixed-ab");
+      const cuts = [...new Set(layouts.flatMap((d) => d.cuts))].sort((a, b) => a - b);
+      const stages = new Set(layouts.flatMap((d) => d.actions.map((a) => a.stage)));
+      for (const s of ["A1", "A2", "A3", "B"]) if (stages.has(s)) key.push([colors[s], s]);
+      cuts.forEach((cut, i) => key.push([cutColors[i], "队列 c=" + cut]));
     }
     if (Object.values(pair).some((d) => d.backend === "native"))
       key.push([colors.forward, "forward"], [colors.sample, "sample"]);
@@ -288,9 +295,7 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
     detail.replaceChildren(heading);
     const line = (value) => detail.append(node("p", value));
     const file = (name) =>
-      "raw/" +
-      row.source +
-      ".tar.gz › " +
+      (row.archive ?? "raw/" + row.source + ".tar.gz") + " › " +
       (name === "edge.jsonl" ? "" : "trials/" + d.backend + "/" + d.trial + "/") +
       name;
     const absolute = (t) => (BigInt(d.origin_ns) + BigInt(Math.round(t * 1e6))).toString();
@@ -365,7 +370,8 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
     } else if (["submit", "first", "last"].includes(e.kind)) {
       const r = d.requests[e.ri];
       members = [[e.ri, null]];
-      line(r.id + " · 切分点 " + r.cut + " · " + r.received.length + " 个输出");
+      const placement = d.backend === "native" ? "原生完整模型" : "切分点 " + r.cut;
+      line(r.id + " · " + placement + " · " + r.received.length + " 个输出");
       source =
         file("result.json") +
         " · requests[]." +
@@ -405,7 +411,7 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
             (inherited == null ? "" : pos < inherited ? " · 继承" : " · 补入"),
         );
         b.title = "打开此请求的首 token 路径";
-        b.onclick = () => openTrace(indices[role], r.id, null, true);
+        b.onclick = () => openTrace(indices[role], r.id, null, true, d);
         content.append(b);
       }
       detail.append(box);
@@ -487,8 +493,8 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
   }
 
   study.order.forEach((c) => $("case").add(new Option(names[c], c)));
-  $("case").value = "full128";
-  $("native").add(new Option("自动匹配原生配置", "auto"));
+  $("case").value = comparison?.defaultCase ?? "full128";
+  $("native").add(new Option(comparison ? "自动匹配同轮对照" : "自动匹配原生配置", "auto"));
   nativeCases.forEach((c) => $("native").add(new Option(names[c], c)));
   $("native").add(new Option("仅当前条件", ""));
   $("case").onchange = () => {
@@ -572,7 +578,7 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
       );
   };
   $("request").onclick = () => {
-    if (pair) openTrace(indices.primary, null, null, true);
+    if (pair) openTrace(indices.primary, null, null, true, pair.primary);
   };
   $("save").onclick = () => {
     if (pair)

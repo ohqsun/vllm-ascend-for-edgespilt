@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>四端切分位置对照 · Ascend 推理实验</title>
+<style>{{STYLE}}
+.cut-chart{background:white;border:1px solid var(--line);border-radius:12px;padding:22px 24px}
+.cut-bars{display:grid;gap:16px;margin:20px 0}
+.cut-bars div p{display:flex;justify-content:space-between;font-size:14px;margin:0 0 4px}
+.cut-bars i{display:block;height:10px;border-radius:3px;background:var(--teal)}
+.cut-bars div:nth-child(2) i{background:#5865a9}.cut-bars div:nth-child(3) i{background:#a36e39}
+.cut-card{padding:14px 16px;margin:10px 0 16px;border:1px solid var(--line);background:white;border-radius:10px;min-width:0}
+.cut-card .scroll{overflow-x:auto}.cut-card h3,.cut-card summary{margin-bottom:8px}
+.cut-card td,.cut-card th{white-space:nowrap}.cut-card p+p{margin-top:8px}
+.cut-request dl{display:grid;grid-template-columns:minmax(0,1fr) auto;max-width:680px;gap:4px 18px}
+.cut-request dd{margin:0;font-variant-numeric:tabular-nums}
+#methods{padding-bottom:48px}.cut-card button{color:#086551}.cut-card summary{cursor:pointer}
+</style></head>
+<body><header><div class="frame nav"><a class="brand" href="#top"><i class="signal" aria-hidden="true"><b></b><b></b><b></b><b></b></i>端云推理实验</a>
+<nav aria-label="报告导航"><a href="#results">性能</a><a href="#stages">层段与队列</a><a href="#trace">资源泳道</a><a href="#rounds">逐轮数据</a></nav><time>{{DATE}}</time></div></header>
+<main id="top" class="frame">
+<section class="hero"><div><p class="over">ASCEND 910B2 <span>/</span> QWEN3-0.6B</p><h1>四端切分位置对照</h1>
+<p class="intro">四个端都执行前 2 层，或分别执行前 2、4、6、8 层。相同的请求抵达同一组云卡，比较累计云执行时间与客户端尾延迟。</p>
+<div class="hero-number"><strong id="delta"></strong><span>%</span></div><div id="hero-context" class="hero-context"></div>
+<a class="lane-jump" href="#trace">查看逐轮 CPU、云 NPU 与链路泳道 ↓</a></div>
+<div class="cut-chart"><div class="chart-head"><h2>累计云执行时间</h2><span>TP4 组 · 秒 / 轮</span></div><div id="chart" class="cut-bars"></div>
+<p class="caption">以同一批次最早开始和最晚结束的 rank 为边界，累加该轮全部云动作。</p></div></section>
+<section id="results" class="section"><div class="sec-head"><h2>性能对照</h2><p id="qualified"></p></div>
+<div class="cut-card"><div id="perf" class="scroll"></div></div><p id="match-range"></p><p class="caption">TTFT 从客户端实际提交至收到首 token。ITL 汇集该轮所有相邻输出的间隔。P95 取最近秩，再对入选轮次等权求均值。输出吞吐按 8,192 个输出 token 除以整轮墙钟计算。</p></section>
+<section id="stages" class="section"><div class="sec-head"><h2>云段承担了多少工作</h2><p>层号从 1 开始。模型共 28 层，三种切分方案都在端侧执行末层和采样。</p></div>
+<div class="cut-card"><div id="work" class="scroll"></div>
+<p class="caption">token × 层按实际送入各段的 token 位置乘执行层数求和。前缀和末层按端卡物理 RPC 去重计时，含主机与设备工作，可与云端重叠。</p></div>
+<div class="cut-card"><div id="stages-table" class="scroll"></div></div><div class="cut-card"><h3>四个逻辑端的尾延迟</h3><div id="edges" class="scroll"></div>
+<p class="caption">入口排队从激活与 KV 均已就绪、进入本端对应的云队列，到第一次获选。四端全切 2 时，共享第 2 层切点对应的云队列，按原逻辑端分别统计。</p></div></section>
+{{TRACE}}
+<section id="request" class="section" hidden><div class="sec-head"><h2>请求的首 token 路径</h2><a href="#trace">返回泳道 ↑</a></div><div class="cut-card cut-request" id="request-body" aria-live="polite"></div></section>
+<section id="rounds" class="section"><div class="sec-head"><h2>逐轮实测</h2><p>进入任一轮后，可查看未聚合的四个云 rank、完整 decode 段与最长空档。</p></div>
+<div class="cut-card"><div id="all-rounds" class="scroll"></div></div></section>
+<section id="methods" class="section"><div class="sec-head"><h2>实验条件与计时口径</h2></div>
+<div class="cut-card"><p>单机 5 张 Ascend 910B2。四个逻辑端共享物理卡 0，云端由物理卡 4、5、6、7 同步执行 TP4。双方经双向 TCP 转发，每个方向注入 10 ms。端侧同切分点的就绪前缀可合入同一次物理调用。四台独立端机的排队与合批能力需要另外实测。</p>
+<p>同一 Qwen3-0.6B 检查点，FP16、eager，KV 支持 64 个完整会话。每个逻辑端 16 条请求，每条 128 输入、128 输出。64 条请求按约 40 req/s 短时发出，随后等待全部输出。每次启动先回放 4 条预热请求，再测两轮。首组顺序为异构、全切 2 单后缀、全切 2 四段，第二组反序。</p>
+<p>四段方案的云 token 上限为 256/512/768/1024，纯 decode 上限为 48/96/144/192，序列上限为 12/24/36/48。全切 2 单后缀直接执行第 3–27 层，上限沿用 1024/192/48。端侧前缀、末层和云输入最多各聚合 16 个成员。</p>
+<p>第三组保留原四段和各段容量，只有四个端的切点改为 2。它与异构组比较切分位置的综合效果，和单后缀组比较云分段及各段接纳上限的合计效果。</p>
+<p>「云内部空档」取首个至最后一个云设备动作之间的未覆盖时间。它与首请求到末 token 的墙钟、云组累计执行时间各有独立边界。历史原生于 11 月 25 日测得，作为输出正确性与资源泳道参照。</p><p class="caption" id="manifest"></p></div></section>
+</main>
+<script type="application/json" id="placement-data">{{DATA}}</script>{{RUNS}}
+<script>{{JS}}</script></body></html>
