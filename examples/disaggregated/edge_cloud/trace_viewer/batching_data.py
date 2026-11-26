@@ -120,8 +120,9 @@ def edge_calls(trace, measured, edge_log, wire_ids, uses_batch_queue):
         part_calls = [c for c in calls if c["method"] == part]
         ref = measured["edge_" + part]
         elapsed = sum(c["end"] - c["start"] for c in part_calls)
-        histogram = Counter(str(len(c["members"])) for c in part_calls)
-        if (histogram != ref["size_histogram"] or len(seen[part]) != ref["work_units"]
+        histogram = Counter(len(c["members"]) for c in part_calls)
+        audited_sizes = {int(size): count for size, count in ref["size_histogram"].items()}
+        if (histogram != audited_sizes or len(seen[part]) != ref["work_units"]
                 or len(part_calls) != ref["calls"] or abs(elapsed - ref["rpc_ms"]) > 0.001):
             raise ValueError(f"{part} trace disagrees with audited calls")
     return calls

@@ -65,6 +65,9 @@ class ResourceReportTest(unittest.TestCase):
                                         for part in ("edge_prefix", "edge_tail")}
         self.measured["upload_groups"] = {"calls": 1, "work_units": 1}
         packed = self.pack()
+        for part in self.measured["edge_groups"].values():
+            part["size_histogram"] = {1: 1}
+        self.assertEqual(self.pack(), packed)
         self.assertEqual(packed["input_calls"], [[2.500001, 2.6, [0]]])
         self.assertEqual([x["members"] for x in packed["edge_calls"]], [[(0, 0)], [(0, 0)]])
         self.assertEqual(packed["requests"][0]["steps"], [[2.125, 2.5]])
