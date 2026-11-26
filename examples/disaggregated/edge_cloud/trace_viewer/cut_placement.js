@@ -36,6 +36,15 @@
     row.append(label, bar); by("chart").append(row);
   }
   by("qualified").textContent = "三组共同达标的 " + study.included.length + " 个配对轮次。每轮 64 条请求、8,128 个相邻 token 间隔。";
+  const runs = rows.filter(r => measured.includes(r.condition));
+  const outside = runs.filter(r => !r.eligible);
+  const excluded = [...new Set(runs.filter(r => !r.selected).map(r => r.round))];
+  by("qual-detail").textContent = "实际提交减去计划到达的 P95 须 ≤10 ms，最大值须 ≤50 ms。三种配置按槽位共同入选。" +
+    Object.entries(study.orderByBlock).map(([block, keys]) => block.toUpperCase() + " 组启动顺序为 " +
+      keys.map(c => names[c]).join(" → ") + "。").join(" ") +
+    (excluded.length ? "排除槽位 " + excluded.join("、") + "，该槽位的每组回放仍可查看。" : "全部槽位均通过。") +
+    outside.map(r => " " + names[r.condition] + " " + r.label + " 的到达偏差 P95 为 " + fmt(r.arrival_p95_ms) +
+      " ms，最大为 " + fmt(r.arrival_max_ms) + " ms。").join("");
   by("manifest").textContent = "去除切分字段后的有序请求清单 SHA-256　" + study.fingerprint;
   by("manifest").style.overflowWrap = "anywhere";
   table("perf", ["方案", "云组累计 s", "内部空档 s", "TTFT P50 / P95 ms", "ITL P50 / P95 ms", "E2E P95 s", "整轮 s", "输出 tok/s"],

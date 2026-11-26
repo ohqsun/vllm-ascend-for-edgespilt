@@ -66,11 +66,17 @@ def test_two_run_blocks_keep_their_own_fingerprints_and_replay_ids():
             "native_archive": "../previous/raw/native1024.tar.gz",
         }
         (root / "summary.json").write_text(json.dumps(summary), encoding="utf8")
-        (root / "schedule.log").write_text("2026-11-26T10:00:00+08:00", encoding="utf8")
+        (root / "schedule.log").write_text(
+            "2026-11-26T10:00:00+08:00 START single-c\n"
+            "2026-11-26T10:01:00+08:00 DONE single-c\n"
+            "2026-11-26T10:02:00+08:00 START hetero-c\n",
+            encoding="utf8",
+        )
         build(root, root, root / "index.html")
         parser = ScriptBlocks()
         parser.feed((root / "index.html").read_text(encoding="utf8"))
         result = json.loads(parser.blocks["placement-data"])
+        assert result["orderByBlock"] == {"c": ["single", "hetero"]}
         hetero, single, native = result["rows"]
         assert (hetero["round"], hetero["run"], hetero["selected"]) == (3, "hetero-b/r1", True)
         assert not single["selected"] and not native["selected"]

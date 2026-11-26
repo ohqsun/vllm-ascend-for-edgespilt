@@ -52,7 +52,16 @@ def build(evidence, cache, output):
         )
         payload = (cache / f"{r['source']}-r{r['rep']}.b64").read_text(encoding="ascii")
         resources.append(f'<script type="application/octet-stream" id="resource-{i}">{payload}</script>')
+    schedule = (evidence / "schedule.log").read_text(encoding="utf8")
+    order_by_block = {}
+    for line in schedule.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[1] == "START":
+            condition, block = fields[2].rsplit("-", 1)
+            if condition in CONDITIONS:
+                order_by_block.setdefault(block, []).append(condition)
     dataset = {
+        "orderByBlock": order_by_block,
         "cases": data["cases"],
         "order": list(NAMES),
         "names": NAMES,
@@ -85,7 +94,7 @@ def build(evidence, cache, output):
         "RUNS": "\n".join(resources),
         "DATA": json.dumps(dataset, separators=(",", ":"), ensure_ascii=False).replace("<", "\\u003c"),
         "JS": "\n".join(scripts),
-        "DATE": (evidence / "schedule.log").read_text(encoding="utf8").split("T", 1)[0],
+        "DATE": schedule.split("T", 1)[0],
     }
     for key, value in values.items():
         template = template.replace("{{" + key + "}}", value)

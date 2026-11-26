@@ -151,7 +151,10 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
 
   function comparisonText(a, b) {
     if (!b) return "正在查看当前条件的单轮实测。";
-    if (comparison) return a.condition === "native" || b.condition === "native" ? comparison.nativeNote : comparison.note;
+    if (comparison) {
+      const native = [a, b].find((row) => row.condition === "native");
+      return native ? comparison.nativeNote + " 当前历史回放为 " + roundLabel(native) + "。" : comparison.note;
+    }
     let criterion;
     if (a.condition.startsWith("native")) criterion = "两组原生的 token / 序列上限见配置名";
     else if (b.condition === "native64") criterion = "原生 64 序列对齐分段的 64 个驻留会话";
