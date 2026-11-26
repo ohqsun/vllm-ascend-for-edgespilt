@@ -40,3 +40,11 @@ def test_fixed_input_and_output_lengths(tmp_path):
     rows = [json.loads(line) for line in traces["40rps"].read_text().splitlines()]
     assert len(rows) == 64 and all(len(r["prompt_ids"]) == r["max_tokens"] == 128 for r in rows)
     assert rows[-1]["at_ms"] == 1506 and rows[0]["prompt_ids"][-12:] == list(b"\n1, 2, 3, 4,")
+
+    uniform = tmp_path / "uniform"
+    uniform.mkdir()
+    same, _ = write_traces(uniform, Tokenizer(), [2, 2, 2, 2], prompt_tokens=128,
+                           output_tokens=128, rates=["40rps"])
+    fixed = [json.loads(line) for line in same["40rps"].read_text().splitlines()]
+    assert fixed == [{**r, "cut": 2} for r in rows]
+    assert Counter(r["edge"] for r in fixed) == {f"edge{i}": 16 for i in range(1, 5)}

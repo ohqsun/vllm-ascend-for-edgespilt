@@ -170,10 +170,12 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
         cloud_blocks = Layout.load(layout_path).with_resident_sessions(resident_sessions).blocks
         edge_layout = {**edge_layout, "blocks": edge_blocks}
         layout = {**layout, "blocks": cloud_blocks}
-    assert layout["cuts"] == [2, 4, 6, 8]
+    client_cuts = pytestconfig.getoption("--edge-cloud-client-cuts") or layout["cuts"]
+    if len(client_cuts) != 4 or not set(client_cuts).issubset(layout["cuts"]):
+        raise pytest.UsageError("all four logical clients need a cut provided by the service layout")
     tokenizer = AutoTokenizer.from_pretrained(model, local_files_only=True)
     output_tokens = 128 if timeline else OUTPUT_TOKENS
-    traces, expected = write_traces(tmp_path, tokenizer, layout["cuts"], prompt_tokens=128 if timeline else None,
+    traces, expected = write_traces(tmp_path, tokenizer, client_cuts, prompt_tokens=128 if timeline else None,
                                    output_tokens=output_tokens, rates=["40rps"] if timeline else None)
     cap = None if case in (None, "native") or case.endswith("default") else int(case.split("-")[1])
     ingress = 16 if case and case.startswith("batch-") else 1
@@ -181,7 +183,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
                                     "kv_resident_sessions": resident_sessions, "delays_ms": [delay] if case else [0, delay],
                                     "repeats": repeats if case or not timeline else 1,
                                     "warmup_round": "warmup" if timeline else 0,
-                                    "condition": case, "prefill_chunk": cap, "ingress_batch": ingress,
+                                    "condition": case, "client_cuts": client_cuts, "prefill_chunk": cap, "ingress_batch": ingress,
                                     "edge_prefix_batch": prefix_batch, "edge_tail_batch": tail_batch,
                                     "input_tokens_per_request": 128 if timeline else None,
                                     "output_tokens_per_request": output_tokens,

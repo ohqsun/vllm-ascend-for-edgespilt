@@ -39,6 +39,8 @@ def pytest_addoption(parser):
     group.addoption("--edge-cloud-entry-tokens", nargs="+", type=int,
                     help="Edge entry token budgets advertised to the cloud for individual uploads")
     group.addoption("--edge-cloud-layout-dir", help="Replay a deployment's paired edge.json and cloud.json layouts")
+    group.addoption("--edge-cloud-client-cuts", nargs=4, type=int, metavar="DEPTH",
+                    help="Assign one configured cut to each of the four logical clients; depths may repeat")
 
 
 def pytest_generate_tests(metafunc):
