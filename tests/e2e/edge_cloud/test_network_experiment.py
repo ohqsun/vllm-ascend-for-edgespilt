@@ -179,7 +179,12 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
                                    output_tokens=output_tokens, rates=["40rps"] if timeline else None)
     cap = None if case in (None, "native") or case.endswith("default") else int(case.split("-")[1])
     ingress = 16 if case and case.startswith("batch-") else 1
+    fill_decode = pytestconfig.getoption("--edge-cloud-fill-single-decode")
+    if fill_decode and (len(layout["cuts"]) != 1 or case != "batch-default"):
+        raise pytest.UsageError("decode fill comparison needs a batch-default single-suffix replay")
+    cloud_cli = [CLI[0], str(Path(__file__).with_name("fill_decode_cloud.py"))] if fill_decode else CLI
     save(tmp_path / "design.json", {"dtype": edge_cloud_dtype, "tp": tp, "layout": layout, "edge_layout": edge_layout,
+                                    "fill_decode_max_wait_ms": 100 if fill_decode else 0,
                                     "kv_resident_sessions": resident_sessions, "delays_ms": [delay] if case else [0, delay],
                                     "repeats": repeats if case or not timeline else 1,
                                     "warmup_round": "warmup" if timeline else 0,
@@ -214,7 +219,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
         edge_options.extend(("--edge-prefix-batch", str(prefix_batch), "--edge-tail-batch", str(tail_batch)))
         with ExitStack() as stack:
             services = [
-                stack.enter_context(service([*CLI, "cloud", *common, "--layout", str(layout_path),
+                stack.enter_context(service([*cloud_cli, "cloud", *common, "--layout", str(layout_path),
                                              "--bind", cloud, "--tensor-parallel-size",
                                              str(tp), "--events", str(events), *cloud_options], cloud_cards, tmp_path, "cloud")),
                 stack.enter_context(service([*CLI, "edge", *common, "--layout", str(edge_layout_path),
