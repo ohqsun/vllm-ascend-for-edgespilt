@@ -51,6 +51,27 @@ vllm-ascend-edge-cloud replay --backend fixed-ab --trace "$TRACE" \
 
 在四台异构端上部署时，每台运行一个 `edge`，各自指定 `--cuts 2`、`--cuts 4`、`--cuts 6` 或 `--cuts 8`，把 `--cloud` 指向云侧可达地址。回放的四个 `--edge` 地址分别指向对应端。切分点 8 的请求直接排入 B。端进程每十秒发送心跳。云侧租约默认 120 秒，可通过 `--heartbeat-seconds` 和 `--lease-seconds` 调整，租约应长于心跳周期及预期调度抖动。已提交的成员在配对 B 完成后释放页。
 
+### 云段 decode 准备对照
+
+云布局可设置 `trace_prepare: true`，在 `plan`、各 rank 的 `completed` 和 `control_pass` 中记录主机提交、准备流与设备事件。用同样的计时配置对比各组。
+
+| 云布局字段 | 实验行为 |
+|---|---|
+| `decode_workspace: "standard"` | 默认逐动作构建元数据 |
+| `decode_workspace: "reuse"` | 纯 decode 使用按在途动作独占的锁页与 NPU 缓冲区 |
+| `decode_workspace: "ahead"` | 上段提交时一起传递下一段的 KV 页号，预填继承行，冻结下一段时追加新成员 |
+| `decode_workspace: "direct"` | 在提前准备基础上，将纯 decode A1 末层输出写入 A2 的连续前缀，A2 纯 decode 追加本入口成员 |
+| `defer_unrelated_uploads: true` | 活跃链先上传当前入口的消息，再于本次调度后提交其余入口消息。收包聚合上限大于 1 时生效 |
+
+混合批与 prefill 使用通用准备路径。运行直写实验需使用 dense Qwen3、eager，并在当前 Ascend 镜像内构建与 torch/CANN 匹配的算子。运行以下命令时以 Ascend 仓库根目录为工作目录。
+
+```bash
+python examples/disaggregated/edge_cloud/decode_boundary/build.py ./build/edge_cloud_boundary
+cp ./build/edge_cloud_boundary/edge_cloud_norm_out.so ./vllm_ascend/edge_cloud/
+```
+
+`skipped_pack_rows` 表示消费段能够直接复用的继承行数。每个 rank 对应的显式复制量为行数 × hidden_size × dtype 字节数 × 2（hidden 和 residual）。每个 workspace 由消费动作持有到完成事件回收。
+
 ## 原生连续组批基线
 
 结束本轮端云服务，释放云卡，在同一组云卡上启动完整模型。以下命令对应示例布局的 B 预算，即 7 个 token 和 7 个序列。使用新的日志目录，每个 TP rank 会独立写一个文件。按上面的绝对路径设置 `RUN`，然后在同一个 shell 中启动基线。
