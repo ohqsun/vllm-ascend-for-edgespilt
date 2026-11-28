@@ -192,7 +192,7 @@ class Cloud:
         frozen = time.monotonic_ns()
         tables = tuple(self.ledger.table(u, action.stage) for u in action.members)
         ahead = ()
-        if (self.layout.decode_workspace == "ahead" and action.stage < self.layout.b
+        if (self.layout.decode_workspace in ("ahead", "direct") and action.stage < self.layout.b
                 and all(u.phase == "decode" and u.count == 1 for u in action.members)):
             ahead = tuple(self.ledger.table(u, action.stage + 1) for u in action.members)
         submitted = time.monotonic_ns()

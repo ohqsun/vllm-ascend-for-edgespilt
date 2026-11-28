@@ -111,6 +111,11 @@ class SegmentAttention:
             get_forward_context().slot_mapping = batch.layer_slots
             yield
 
+    def forward_out(self, model, batch, hidden, residual, target):
+        with self.context(batch):
+            update_cos_sin(batch.positions)
+            return model.forward_segment_out(self.stage, batch.positions, hidden, residual, target)
+
     def forward(self, model, batch, hidden, residual):
         with self.context(batch):
             update_cos_sin(batch.positions)

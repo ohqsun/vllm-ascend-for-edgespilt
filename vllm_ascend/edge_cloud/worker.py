@@ -5,6 +5,7 @@
 
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import msgspec
 import torch
@@ -48,6 +49,8 @@ class Running:
     workspace: DecodeWorkspace | None = None
     ahead_timing: tuple = ()
     inherited_prepared: int = 0
+    consumed_boundary: torch.Tensor | None = None
+    skipped_rows: int = 0
 
 
 class SegmentWorker(NPUWorker):
@@ -95,6 +98,12 @@ class SegmentWorker(NPUWorker):
                         * self.model_config.get_num_kv_heads(self.parallel_config)
                         * self.model_config.get_head_size())
             required += layout.inflight * 2 * rows * row_bytes
+            if extra["entries"] is None and layout.decode_workspace != "standard":
+                n = min(layout.sequences[-1], layout.decode_limits[-1])
+                count = layout.inflight + int(layout.decode_workspace in ("ahead", "direct"))
+                required += count * (n * (12 + 4 * table_width) + 4 * (n + 1))
+                if layout.decode_workspace == "direct":
+                    required += count * 2 * n * row_bytes
             if required > self.capacity():
                 raise ValueError("configured KV pool and in-flight buffers exceed rank memory")
             self.cache_config.num_gpu_blocks = layout.blocks
@@ -109,9 +118,18 @@ class SegmentWorker(NPUWorker):
         self.free_slots = list(range(layout.inflight))
         self.decode_free = []
         self.decode_prefix = {}
+        self.boundary_free = []
+        self.boundary_inputs = {}
         if extra["entries"] is None and layout.decode_workspace != "standard":
             self.decode_free = [DecodeWorkspace(layout, self.device) for _ in range(
-                layout.inflight + int(layout.decode_workspace == "ahead"))]
+                layout.inflight + int(layout.decode_workspace in ("ahead", "direct")))]
+        if extra["entries"] is None and layout.decode_workspace == "direct":
+            if layout.graph_shapes:
+                raise ValueError("direct boundary benchmark requires eager execution")
+            torch.ops.load_library(str(Path(__file__).with_name("edge_cloud_norm_out.so")))
+            capacity = min(layout.decode_limits[-1], layout.sequences[-1])
+            self.boundary_free = [self.scratch.new_empty((2, capacity, self.width))
+                                  for _ in range(layout.inflight + 1)]
         self.inputs = {}
         self.carry = {}
         self.running: dict[tuple[int, int], Running] = {}
@@ -281,20 +299,29 @@ class SegmentWorker(NPUWorker):
             chunks.append(self.carry.pop(action.cycle))
         for unit in action.members[action.inherited:]:
             chunks.append(self.inputs.pop(unit.request))
-        target = self.scratch[slot, :, :action.rows]
+        boundary = self.boundary_inputs.pop(action.cycle, None)
+        reuse_prefix = boundary is not None and use_workspace
+        target = (boundary if reuse_prefix else self.scratch[slot])[:, :action.rows]
+        skipped = action.inherited if reuse_prefix else 0
         with torch.npu.stream(self.compute), set_current_vllm_config(self.vllm_config):
             self.compute.wait_event(prepared)
             for _, ready in chunks:
                 self.compute.wait_event(ready)
             start.record()
-            offset = 0
-            for (hidden, residual), _ in chunks:
+            offset = skipped
+            for (hidden, residual), _ in (chunks[1:] if reuse_prefix else chunks):
                 size = hidden.shape[0]
                 target[0, offset:offset + size].copy_(hidden)
                 target[1, offset:offset + size].copy_(residual)
                 offset += size
             packed.record()
-            output, mode, graph_copies = self._cloud_forward(action, batch, target[0], target[1])
+            if self.layout.decode_workspace == "direct" and action.stage == 0 and next_tables:
+                destination = self.boundary_free.pop()
+                output = attention.forward_out(self.model, batch, target[0], target[1], destination[:, :action.rows])
+                self.boundary_inputs[action.cycle] = destination
+                mode, graph_copies = "eager/direct", ()
+            else:
+                output, mode, graph_copies = self._cloud_forward(action, batch, target[0], target[1])
             end.record()
         host = None
         safe = end
@@ -322,7 +349,8 @@ class SegmentWorker(NPUWorker):
                     ahead_timing = (time.monotonic_ns() - ahead_start, first, last)
             self.decode_prefix[action.cycle, action.stage + 1] = next_buffer
         self.running[action.cycle, action.stage] = Running(
-            start, packed, end, safe, host, (batch, chunks, output), slot, mode, graph_copies, preparation, workspace, ahead_timing, inherited
+            start, packed, end, safe, host, (batch, chunks, output), slot, mode, graph_copies, preparation, workspace, ahead_timing, inherited,
+            boundary, skipped
         )
 
     def poll(self, keys):
@@ -331,6 +359,8 @@ class SegmentWorker(NPUWorker):
     def retire(self, key):
         item = self.running.pop(key)
         self.free_slots.append(item.slot)
+        if item.consumed_boundary is not None:
+            self.boundary_free.append(item.consumed_boundary)
         if item.workspace is not None:
             self.decode_free.append(item.workspace)
         start_ns = self.clock(item.start)
@@ -347,6 +377,8 @@ class SegmentWorker(NPUWorker):
                 metrics["ahead_end_ns"] = self.clock(last)
         if item.preparation:
             metrics["inherited_prepared"] = item.inherited_prepared
+            metrics["skipped_pack_rows"] = item.skipped_rows
+            metrics["peak_allocated_bytes"] = torch.npu.max_memory_allocated(self.device)
             begin, rows, issued, first, last = item.preparation
             metrics.update(rows_cpu_ns=rows-begin, metadata_submit_ns=issued-rows,
                            prepare_stream_ms=first.elapsed_time(last))

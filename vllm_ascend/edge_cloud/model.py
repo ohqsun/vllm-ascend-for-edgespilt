@@ -84,6 +84,31 @@ class PartitionedQwen3(Qwen3ForCausalLM):
         assert residual is not None
         return hidden, residual
 
+    def forward_segment_out(self, stage, positions, hidden, residual, target):
+        """Dense Qwen3 eager decode, with both boundary outputs written into the reserved rows."""
+        from vllm.distributed import get_tp_group
+        from vllm_ascend.utils import enable_custom_op
+
+        lo, hi = self.ranges[stage]
+        for idx in range(lo, hi - 1):
+            hidden, residual = self.model.layers[idx](positions, hidden, residual)
+        layer = self.model.layers[hi - 1]
+        hidden, residual = layer.input_layernorm(hidden, residual)
+        hidden = layer.self_attn(positions=positions, hidden_states=hidden)
+        norm = layer.post_attention_layernorm
+        proj = layer.mlp.down_proj
+        if norm.bias is not None or proj.bias is not None or not proj.input_is_parallel:
+            raise ValueError("direct boundary requires dense bias-free row-parallel Qwen3")
+        hidden = torch.ops.edge_cloud_boundary.norm_into(
+            hidden, residual, norm.weight, norm.variance_epsilon, enable_custom_op(), target[1])
+        gates, _ = layer.mlp.gate_up_proj(hidden)
+        local = layer.mlp.act_fn(gates)
+        torch.mm(local, proj.weight.t(), out=target[0])
+        group = get_tp_group()
+        if group.world_size > 1:
+            torch.distributed.all_reduce(target[0], group=group.device_group)
+        return target[0], target[1]
+
     def last_logits(self, hidden: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
         normed, _ = self.model.norm(hidden, residual)
         logits = self.compute_logits(normed)
