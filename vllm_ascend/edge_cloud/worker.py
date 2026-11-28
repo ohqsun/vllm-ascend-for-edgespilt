@@ -226,13 +226,13 @@ class SegmentWorker(NPUWorker):
         return tuple(t.view(torch.uint8).numpy().tobytes() for t in host)
 
     @torch.inference_mode()
-    def put_input(self, unit: Work, frames):
+    def put_input(self, unit: Work, frames, *, allow_local=True):
         trace = {"host": [], "device": [], "start_ns": time.monotonic_ns()} if self.layout.trace_upload else None
         self._refresh_clock()
         if unit.request in self.inputs:
             raise ValueError("duplicate activation upload")
         with torch.npu.stream(self.upload):
-            if self.layout.overlap_uploads:
+            if self.layout.overlap_uploads and allow_local:
                 # MP collective_rpc has already delivered the same frames to each local TP rank.
                 begin = time.monotonic_ns() if trace is not None else None
                 raw = bytearray().join(frames)
@@ -268,16 +268,16 @@ class SegmentWorker(NPUWorker):
             trace["issued_ns"] = time.monotonic_ns()
             self.upload_traces[unit.request] = trace
 
-    def put_inputs(self, items):
+    def put_inputs(self, items, allow_local=True):
         # Validate the entire command before publishing any request.
         requests = {unit.request for unit, _ in items}
         if len(requests) != len(items) or not requests.isdisjoint(self.inputs):
             raise ValueError("duplicate activation upload")
-        if self.layout.pack_decode_uploads and self._can_pack_uploads(items):
+        if allow_local and self.layout.pack_decode_uploads and self._can_pack_uploads(items):
             self._put_decode_group(items)
         else:
             for unit, frames in items:
-                self.put_input(unit, frames)
+                self.put_input(unit, frames, allow_local=allow_local)
 
     def _can_pack_uploads(self, items):
         n = len(items)

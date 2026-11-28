@@ -146,8 +146,16 @@ class Cloud:
             staged.clear()
             return
         started = time.monotonic_ns()
-        if self.layout.overlap_uploads:
+        # Leave A-boundary intake on its original synchronous broadcast path.
+        # The most recently issued B is a host-side opportunity, not a device fence.
+        use_async = self.layout.overlap_uploads
+        if self.layout.overlap_b_only:
+            last = next(reversed(self.inflight), None)
+            use_async = last is not None and last[1] == self.layout.b and not self.plan.chain
+        if use_async:
             self.upload_futures.append(self.engine.submit("put_inputs", tuple(staged)))
+        elif self.layout.overlap_b_only:
+            self.engine.rpc("put_inputs", tuple(staged), False)
         elif len(staged) == 1:
             self.engine.rpc("put_input", *staged[0])
         else:
@@ -155,7 +163,7 @@ class Cloud:
         submitted = time.monotonic_ns()
         self.uploads.update((unit.request, unit) for unit, _ in staged)
         self.observe("ingress_batch", requests=[unit.request for unit, _ in staged],
-                     start_ns=started, submitted_ns=submitted, asynchronous=self.layout.overlap_uploads)
+                     start_ns=started, submitted_ns=submitted, asynchronous=use_async)
         staged.clear()
 
     def receive_available(self, sock):

@@ -140,6 +140,23 @@ def test_shared_decode_storage_fits_each_members_reserved_ingress():
     assert not can(decode("a", 1, 8), Work("p", 0, 1, 0, 1, "prefill", True))
 
 
+def test_b_only_upload_uses_the_latest_action_without_skipping_any_input():
+    cfg = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True,
+                 pack_decode_uploads=True, overlap_b_only=True)
+    cloud, rpc, sock = setup_cloud(2, cfg)
+    cloud.engine.submit = Mock(return_value=Mock())
+    cloud.inflight[2, 1] = object()
+    sock.messages.append(upload("a"))
+    cloud.receive_available(sock)
+    cloud.engine.submit.assert_called_once()
+    cloud.inflight[3, 0] = object()
+    sock.messages.append(upload("b"))
+    cloud.receive_available(sock)
+    method, items, allow_local = rpc.call_args.args
+    assert method == "put_inputs" and not allow_local and items[0][0].request == "b"
+    assert list(cloud.uploads) == ["a", "b"]
+
+
 def test_joint_progress_retains_early_rank_results_until_all_arrive():
     cfg = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True,
                  pack_decode_uploads=True, fuse_upload_progress=True)
