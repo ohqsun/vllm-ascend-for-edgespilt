@@ -26,6 +26,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     decode_tokens: tuple[int, ...] | None = None  # Pure decode row limits inside the physical token budgets.
 
     trace_prepare: bool = False
+    defer_unrelated_uploads: bool = False
     decode_workspace: Literal["standard", "reuse", "ahead", "direct"] = "standard"
 
     def __post_init__(self):

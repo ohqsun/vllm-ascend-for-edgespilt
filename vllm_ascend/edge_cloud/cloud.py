@@ -165,8 +165,24 @@ class Cloud:
                 self.receive(sock, peer, msg, frames, staged)
             except (ValueError, msgspec.DecodeError) as exc:
                 sock.send_multipart([peer, *pack(Message("error", msg.request, detail=str(exc)))])
+        late = []
+        if staged and self.layout.defer_unrelated_uploads and self.plan.chain:
+            current = self.plan.chain.stage
+            late = [item for item in staged if item[0].entry != current]
+            staged = [item for item in staged if item[0].entry == current]
         if staged:
             self.submit_inputs(staged)
+        return late
+
+    def submit_deferred(self, items):
+        pending = []
+        for item in items:
+            request = item[0].request
+            if request in self.cancelled:
+                self.release(request)
+            else:
+                pending.append(item)
+        self.submit_inputs(pending)
 
     def ready(self):
         if not self.uploads:
@@ -250,8 +266,9 @@ class Cloud:
                 trace = self.layout.trace_prepare
                 if trace:
                     loop_ns = time.monotonic_ns()
+                late = None
                 if sock.poll(0 if busy else min(1000, max(1, int(1000 * self.lease_seconds)))):
-                    self.receive_available(sock)
+                    late = self.receive_available(sock)
                 if trace:
                     received_ns = time.monotonic_ns()
                 self.retire(sock)
@@ -266,6 +283,8 @@ class Cloud:
                     self.observe("control_pass", start_ns=loop_ns, received_ns=received_ns,
                                  retired_ns=retired_ns, admitted_ns=admitted_ns, ready_ns=time.monotonic_ns())
                 self.dispatch()
+                if late:
+                    self.submit_deferred(late)
         finally:
             sock.close(linger=0)
             ctx.term()

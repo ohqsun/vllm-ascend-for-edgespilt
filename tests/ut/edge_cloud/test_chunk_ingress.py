@@ -84,6 +84,20 @@ def test_cancel_inside_drain_retires_staged_input_before_reuse():
     assert "a" not in cloud.ledger.sessions and list(cloud.uploads) == ["b"]
 
 
+def test_unrelated_upload_can_follow_dispatch_and_cancel_before_submission():
+    cfg = Layout((1, 3), (4, 8), (3, 6), defer_unrelated_uploads=True)
+    cloud, rpc, sock = setup_cloud(8, cfg)
+    cloud.plan.chain = SimpleNamespace(stage=1)
+    sock.messages.append(upload("a"))
+    late = cloud.receive_available(sock)
+    assert [unit.request for unit, _ in late] == ["a"]
+    rpc.assert_not_called()
+    cloud.cancelled.add("a")
+    cloud.submit_deferred(late)
+    assert "a" not in cloud.ledger.sessions and not cloud.uploads
+    rpc.assert_called_once_with("drop_input", "a")
+
+
 def test_rank_rejects_duplicate_batch_before_uploading_any_member():
     worker = SimpleNamespace(inputs={}, put_input=Mock())
     unit = Work("r", 0, 0, 0, 1, "prefill", True)
