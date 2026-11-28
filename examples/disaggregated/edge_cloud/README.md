@@ -494,3 +494,18 @@ python -m examples.disaggregated.edge_cloud.trace_viewer.build_prefill \
 ```
 
 单个 HTML 内嵌十种配置的 40 轮数据，可离线打开。进入 `#trace` 选择配置和实际轮号，默认与同轮号的原生同步缩放，也可切换到 64 序列原生。泳道从客户端实际提交延伸至最后一个输出，包含 CPU 输入 RPC、选批与 KV 表准备，端卡前缀与末层 RPC，四个云 NPU rank、TCP 分块、入口队列与 TP 组内部空档。原生调度器未采集内部 CPU 时间。点区间可查原始边界、批号与成员，在 `#request` 可继续查看单请求首 token 路径。所选轮次由浏览器通过 `DecompressionStream("gzip")` 就地解压。静态 PNG 使用 Matplotlib，单独生成 HTML 时可省略 `--figure`。
+
+### 云端激活上传与独立流
+
+在同机 TP 多进程部署中，vLLM 的 `collective_rpc` 将每个端侧消息的 hidden 和 residual 帧交给所有云 rank。原版由 TP0 执行两次 H2D，再分别广播。云布局的以下选项可切换上传路径，默认值均为 `false`。端布局与客户端协议保持兼容。
+
+| 云布局选项 | 执行行为 |
+| --- | --- |
+| `overlap_uploads` | 各 rank 用各自已经收到的消息，在上传流上提交 H2D。控制器有序异步提交上传和层段。 |
+| 再开启 `pack_decode_uploads` | 对本次已收齐、满足驻留预算的纯 decode 消息合并 hidden 和 residual，每个 rank 只发一次 H2D。恢复同步发射层段，保留发段返回时的收包机会。 |
+| 打包并开启 `fuse_upload_progress` | 同一条 TP 命令处理输入、收割本 rank 已完成的段、返回就绪快照。控制器汇齐所有 rank 的完成报告，冻结前复查缺失的就绪项，并在有发段位置时再做一次非阻塞收包。 |
+| 打包并开启 `overlap_b_only` | 仅在最近发出 B、尚未收割且没有进行中的 A 链时允许异步直传。其余收包轮次仍按原版同步广播。与 `fuse_upload_progress` 互斥。 |
+
+每次收包最多读取 `--ingress-batch` 条已到达消息。打包直接使用当前集合，单个组的设备存储必须落在每个共享成员已预留的上限内。服务端沿用固定 A→B 顺序与各入口 FCFS，按激活及所需 KV 真正就绪时间排序。每个加入成员都有上传完成事件，计算流在使用激活前等待该事件。单纯增加命令流水深度也会改变下一次冻结时的可见成员数，评估时应同时记录 B 的实际 decode 批宽和各入口等待。
+
+细分计时需在单独回放中开启 `trace_prepare` 和 `trace_upload`。`control_pass` 和 `ingress_cpu` 给出控制器 poll、收包、解包和请求处理边界。`ingress_batch` 记录普通输入命令，`progress_rpc` 记录带输入的合并进度命令。`upload_ranks` 记录各 rank 的主机提交区间与上传流设备事件。对层段、RPC 和设备流分别取时间区间交集，可区分空档内的阻塞和已与计算重叠的工作。设备事件间隔包含流排队与流内空闲，DMA 与模型算子的实际重叠需在设备 profiler 中用同卡的执行区间核对。
