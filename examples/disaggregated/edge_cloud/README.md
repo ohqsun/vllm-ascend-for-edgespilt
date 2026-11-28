@@ -504,8 +504,9 @@ python -m examples.disaggregated.edge_cloud.trace_viewer.build_prefill \
 | `overlap_uploads` | 各 rank 用各自已经收到的消息，在上传流上提交 H2D。控制器有序异步提交上传和层段。 |
 | 再开启 `pack_decode_uploads` | 对本次已收齐、满足驻留预算的纯 decode 消息合并 hidden 和 residual，每个 rank 只发一次 H2D。恢复同步发射层段，保留发段返回时的收包机会。 |
 | 打包并开启 `fuse_upload_progress` | 同一条 TP 命令处理输入、收割本 rank 已完成的段、返回就绪快照。控制器汇齐所有 rank 的完成报告，冻结前复查缺失的就绪项，并在有发段位置时再做一次非阻塞收包。 |
+| 合并进度并开启 `concurrent_ingress` | 各云 rank 使用单独的发段线程与显式计算流。MP 线程可在当前段发射期间服务上传。控制器收到所有 rank 主机发射完成的确认才冻结下一批。 |
 | 打包并开启 `overlap_b_only` | 仅在最近发出 B、尚未收割且没有进行中的 A 链时允许异步直传。其余收包轮次仍按原版同步广播。与 `fuse_upload_progress` 互斥。 |
 
 每次收包最多读取 `--ingress-batch` 条已到达消息。打包直接使用当前集合，单个组的设备存储必须落在每个共享成员已预留的上限内。服务端沿用固定 A→B 顺序与各入口 FCFS，按激活及所需 KV 真正就绪时间排序。每个加入成员都有上传完成事件，计算流在使用激活前等待该事件。单纯增加命令流水深度也会改变下一次冻结时的可见成员数，评估时应同时记录 B 的实际 decode 批宽和各入口等待。
 
-细分计时需在单独回放中开启 `trace_prepare` 和 `trace_upload`。`control_pass` 和 `ingress_cpu` 给出控制器 poll、收包、解包和请求处理边界。`ingress_batch` 记录普通输入命令，`progress_rpc` 记录带输入的合并进度命令。`upload_ranks` 记录各 rank 的主机提交区间与上传流设备事件。对层段、RPC 和设备流分别取时间区间交集，可区分空档内的阻塞和已与计算重叠的工作。设备事件间隔包含流排队与流内空闲，DMA 与模型算子的实际重叠需在设备 profiler 中用同卡的执行区间核对。
+细分计时需在单独回放中开启 `trace_prepare` 和 `trace_upload`。设置 `trace_upload_device_events=false` 可仅测主机，避免在每次 H2D、广播前后插入设备事件。`control_pass` 和 `ingress_cpu` 给出控制器 poll、收包、解包和请求处理边界。`ingress_batch` 记录普通输入命令，`progress_rpc` 记录带输入的合并进度命令。`upload_ranks` 记录各 rank 的主机提交区间与上传流设备事件。对层段、RPC 和设备流分别取时间区间交集，可区分空档内的阻塞和已与计算重叠的工作。设备事件间隔包含流排队与流内空闲，DMA 与模型算子的实际重叠需在设备 profiler 中用同卡的执行区间核对。
