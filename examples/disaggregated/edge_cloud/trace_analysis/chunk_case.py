@@ -18,7 +18,7 @@ def upload_groups(events, wire_ids, expected, limit):
     """Audit one submission per step, including the legacy single-call path."""
     groups = []
     for event in events:
-        if event["kind"] != "ingress_batch":
+        if event["kind"] not in ("ingress_batch", "progress_rpc"):
             continue
         requests = event["requests"]
         if not wire_ids.intersection(requests):

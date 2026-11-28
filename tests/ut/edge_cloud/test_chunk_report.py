@@ -19,6 +19,11 @@ def test_group_counts_include_singletons_and_check_coverage():
         upload_groups(events, {"a"}, 2, 16)
 
 
+def test_joint_progress_reports_uploads_in_the_same_step_accounting():
+    event = {"kind": "progress_rpc", "requests": ["a", "b"], "start_ns": 10, "submitted_ns": 20}
+    assert upload_groups([event], {"a", "b"}, 2, 16)["work_units"] == 2
+
+
 def test_reports_actual_generated_token_differences_apart_from_task_score():
     row = {"request": "a", "cut": 2, "tokens": [2, 4], "first_integer": 7, "expected_integer": 7}
     native = {"requests": [row]}

@@ -35,7 +35,7 @@ def resource_run(trace, raw, measured, trial, root, key):
         compact["edge_calls"] = edge_calls(trace, measured["edge_groups"], root / "edge.jsonl", indexed, True)
         uploads = []
         for event in records(trial / "cloud.jsonl"):
-            if event["kind"] != "ingress_batch":
+            if event["kind"] not in ("ingress_batch", "progress_rpc"):
                 continue
             members = event["requests"]
             if not any(wire in indexed for wire in members):
@@ -43,7 +43,7 @@ def resource_run(trace, raw, measured, trial, root, key):
             require(all(wire in indexed for wire in members), "ingress batch crosses replays")
             require(event["submitted_ns"] >= event["start_ns"], "reversed input RPC")
             uploads.append([(event["start_ns"] - origin) / 1e6, (event["submitted_ns"] - origin) / 1e6,
-                            [indexed[wire] for wire in members]])
+                            [indexed[wire] for wire in members], event["kind"]])
         require(len(uploads) == measured["upload_groups"]["calls"] and
                 sum(len(row[2]) for row in uploads) == measured["upload_groups"]["work_units"],
                 "input RPC counts disagree with source")

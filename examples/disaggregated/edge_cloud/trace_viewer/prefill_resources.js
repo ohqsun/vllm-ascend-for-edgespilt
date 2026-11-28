@@ -351,7 +351,9 @@ window.PrefillResources = function ({ study, names, useRow, held, openTrace, dow
     } else if (e.kind === "input") {
       members = d.input_calls[e.idx][2].map((ri) => [ri, null]);
       line(members.length + " 条激活合入一次云主机输入 RPC。");
-      source = file("cloud.jsonl") + " · ingress_batch.start_ns → submitted_ns";
+      const kind = d.input_calls[e.idx][3] || "ingress_batch";
+      if (kind === "progress_rpc") line("本次调用还包括回收已完成的层段和查询各卡就绪状态。");
+      source = file("cloud.jsonl") + " · " + kind + ".start_ns → submitted_ns";
     } else if (e.kind === "gap") {
       const g = d.gaps[e.idx];
       line(
