@@ -193,9 +193,10 @@ class Cloud:
         tables = tuple(self.ledger.table(u, action.stage) for u in action.members)
         submitted = time.monotonic_ns()
         self.engine.rpc("launch", action, tables)
+        returned = time.monotonic_ns() if self.layout.trace_prepare else None
         self.inflight[action.cycle, action.stage] = action
         self.observe("plan", action=action, prep_ns=prep_ns, freeze_ns=frozen,
-                     v_ns=submitted, pick_ns=frozen,
+                     v_ns=submitted, pick_ns=frozen, launch_return_ns=returned,
                      kv_pages=sum(len(t) for t in tables), **self.plan.last_decision)
 
     def retire(self, sock):
@@ -239,12 +240,24 @@ class Cloud:
         try:
             while True:
                 busy = bool(self.inflight or self.uploads or self.plan.queued or self.plan.chain)
+                trace = self.layout.trace_prepare
+                if trace:
+                    loop_ns = time.monotonic_ns()
                 if sock.poll(0 if busy else min(1000, max(1, int(1000 * self.lease_seconds)))):
                     self.receive_available(sock)
+                if trace:
+                    received_ns = time.monotonic_ns()
                 self.retire(sock)
+                if trace:
+                    retired_ns = time.monotonic_ns()
                 self.expire(sock)
                 self.admit(sock)
+                if trace:
+                    admitted_ns = time.monotonic_ns()
                 self.ready()
+                if trace and busy:
+                    self.observe("control_pass", start_ns=loop_ns, received_ns=received_ns,
+                                 retired_ns=retired_ns, admitted_ns=admitted_ns, ready_ns=time.monotonic_ns())
                 self.dispatch()
         finally:
             sock.close(linger=0)

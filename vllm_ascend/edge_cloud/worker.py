@@ -3,6 +3,7 @@
 
 """Segment RPCs run in the same persistent vLLM workers on every TP rank."""
 
+import time
 from dataclasses import dataclass
 
 import msgspec
@@ -43,6 +44,7 @@ class Running:
     slot: int
     mode: str = "eager"
     graph_copies: tuple = ()
+    preparation: tuple = ()
 
 
 class SegmentWorker(NPUWorker):
@@ -240,10 +242,18 @@ class SegmentWorker(NPUWorker):
 
     @torch.inference_mode()
     def launch(self, action: Action, tables: Tables):
+        trace = self.layout.trace_prepare
+        begin_ns = time.monotonic_ns() if trace else 0
         rows = self._rows(action.members, tables)
+        rows_ns = time.monotonic_ns() if trace else 0
         with torch.npu.stream(self.prepare_stream):
+            if trace:
+                prepare_start = event()
+                prepare_start.record()
             batch = self.attn[action.stage].prepare(rows)
-            prepared = self.prepare_stream.record_event()
+            prepared = event() if trace else torch.npu.Event()
+            prepared.record()
+        preparation = (begin_ns, rows_ns, time.monotonic_ns(), prepare_start, prepared) if trace else ()
         slot = self.free_slots.pop()
         start, packed, end = event(), event(), event()
         chunks = []
@@ -277,7 +287,7 @@ class SegmentWorker(NPUWorker):
                 safe = event()
                 safe.record()
         self.running[action.cycle, action.stage] = Running(
-            start, packed, end, safe, host, (batch, chunks, output), slot, mode, graph_copies
+            start, packed, end, safe, host, (batch, chunks, output), slot, mode, graph_copies, preparation
         )
 
     def poll(self, keys):
@@ -289,8 +299,13 @@ class SegmentWorker(NPUWorker):
         start_ns = self.clock(item.start)
         duration = item.start.elapsed_time(item.end)
         end_ns = start_ns + round(duration * 1e6)
+        metrics = {}
+        if item.preparation:
+            begin, rows, issued, first, last = item.preparation
+            metrics.update(rows_cpu_ns=rows-begin, metadata_submit_ns=issued-rows,
+                           prepare_stream_ms=first.elapsed_time(last))
         return {
-            "s_ns": start_ns, "e_ns": end_ns,
+            **metrics, "s_ns": start_ns, "e_ns": end_ns,
             "f_ns": end_ns + round(item.end.elapsed_time(item.safe) * 1e6) if item.safe is not item.end else end_ns,
             "npu_ms": duration,
             "layout_ms": item.start.elapsed_time(item.packed),

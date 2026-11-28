@@ -25,6 +25,8 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     upload_tokens: tuple[int, ...] | None = None  # Per-request input rows at each entry.
     decode_tokens: tuple[int, ...] | None = None  # Pure decode row limits inside the physical token budgets.
 
+    trace_prepare: bool = False
+
     def __post_init__(self):
         if not self.cuts or min(self.cuts) < 1 or any(
             b <= a for a, b in zip(self.cuts, self.cuts[1:])
