@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>计算并行与元数据预分配 · 端云时间线</title>
+    <link rel="stylesheet" href="report.css" />
+  </head>
+  <body>
+    <header>
+      <div class="nav">
+        <a class="brand" href="#top"
+          ><i aria-hidden="true"><b></b><b></b><b></b><b></b></i>端云推理实验室</a
+        >
+        <nav>
+          <a href="#explore">资源泳道</a><a href="#hardware">硬件采样</a><a href="#results">逐组结果</a>
+        </nav>
+        <span class="date">2026 / 11 / 28</span>
+      </div>
+    </header>
+    <main id="top">
+      <section class="intro">
+        <div class="caption">ASCEND 910B2 <span>/</span> TP4 <span>/</span> QWEN3-0.6B</div>
+        <h1>计算并行与元数据预分配</h1>
+        <p>对齐同一条请求轨迹，逐段比较固定 A→B 开始版本与两种优化。每一条泳道都来自一次实际回放。</p>
+        <div class="spec">
+          <span>四端切分 <b>2 / 4 / 6 / 8</b></span
+          ><span>输入 / 输出 <b>128 / 128 token</b></span
+          ><span>负载 <b>64 请求 · 40 req/s</b></span
+          ><span>单向注入时延 <b>10 ms</b></span>
+        </div>
+      </section>
+      <section id="explore" class="panel">
+        <div class="section-heading">
+          <div>
+            <h2>全程资源泳道</h2>
+            <p>零点取各轮首个实际提交，共用相对时间刻度，直到最后一个客户端 token。</p>
+          </div>
+          <div class="quick">
+            <button data-case="notify">计算并行</button><button data-case="reuse">预分配缓冲区</button
+            ><button data-case="ahead">提前填充</button><button data-case="threadtrace">上传诊断</button>
+          </div>
+        </div>
+        <div class="selectors">
+          <label>实验条件<select id="case"></select></label><label>实测轮次<select id="round"></select></label
+          ><label>对照版本<select id="ref"></select></label
+          ><label>对照轮次<select id="refround"></select></label>
+        </div>
+        <p id="pairnote" class="note"></p>
+        <div id="kpis" class="cards"></div>
+        <div class="toolbar">
+          <div class="tabs" id="tabs" role="group" aria-label="资源类型"></div>
+          <label class="rank"
+            >查看卡
+            <select id="rank">
+              <option value="0">TP0</option>
+              <option value="1">TP1</option>
+              <option value="2">TP2</option>
+              <option value="3">TP3</option>
+            </select></label
+          >
+        </div>
+        <div class="zoom">
+          <div>
+            <button id="reset">全程</button><button id="prefill">首 token 窗口</button
+            ><button id="batch">定位 decode 批</button><button id="gap">最大链内空档</button>
+          </div>
+          <div>
+            <button id="back" aria-label="左移">◀</button><button id="minus" aria-label="缩小">−</button
+            ><button id="plus" aria-label="放大">＋</button><button id="next" aria-label="右移">▶</button>
+          </div>
+        </div>
+        <div class="scale">
+          <span id="range">读取实测数据…</span
+          ><input id="pan" type="range" min="0" max="1000" value="0" aria-label="同步平移时间窗" /><span
+            >拖选放大 · 点击查看</span
+          >
+        </div>
+        <div class="pair">
+          <article>
+            <div class="plothead"><span class="role">实验</span><strong id="aname"></strong></div>
+            <canvas id="left" aria-label="实验资源时间线"></canvas>
+          </article>
+          <article>
+            <div class="plothead"><span class="role ref">对照</span><strong id="bname"></strong></div>
+            <canvas id="right" aria-label="对照资源时间线"></canvas>
+          </article>
+        </div>
+        <div class="legend">
+          <span><i style="background: #227e75"></i>A1</span><span><i style="background: #3974b8"></i>A2</span
+          ><span><i style="background: #7763ae"></i>A3</span
+          ><span><i style="background: #244867"></i>B / forward</span
+          ><span><i style="background: #c48331"></i>空档</span
+          ><span><i style="background: #e1e6eb"></i>该轮已结束</span>
+        </div>
+        <details id="coverage" class="breakdown">
+          <summary>当前可见窗口 · 各轨道事件数与实际覆盖时长</summary>
+          <p>
+            区间裁剪到当前窗口后取并集。点事件仅计次数。队列曲线取队长大于零的窗口。交叠轨道各自计量。全程视图用透明度表示不足一个像素的短事件。
+          </p>
+          <div id="coveragebody"></div>
+        </details>
+        <div class="eventbar">
+          <label
+            >数据侧<select id="side">
+              <option value="0">实验</option>
+              <option value="1">对照</option>
+            </select></label
+          ><label>资源轨道<select id="track"></select></label
+          ><label>事件序号<input id="eventno" type="number" min="1" value="1" /></label
+          ><button id="find">定位事件</button>
+        </div>
+        <div id="detail" class="detail" aria-live="polite"></div>
+        <p id="status" role="status"></p>
+        <details class="breakdown">
+          <summary>本轮逐段汇总 · 动作数、成员数、CPU 准备与激活拼接</summary>
+          <p>
+            每格按「实验 / 对照」列出。选人冻结与 KV 表采用控制器墙钟，拼接逐动作取四个 rank 的最大实测时长。
+          </p>
+          <div id="stages"></div>
+        </details>
+        <details class="breakdown" open>
+          <summary>本轮段间空档 · A1→A2、A2→A3、A3→B 与跨周期</summary>
+          <p>每格按「实验 / 对照」列出。空档内的收包、选批和端侧活动，可点击上方「最大链内空档」查看。</p>
+          <div id="boundaries"></div>
+        </details>
+        <details class="breakdown" open>
+          <summary>本轮四入口 · 客户端延迟与云端队列</summary>
+          <p>每格按「实验 / 对照」列出。入口等待统计该入口全部工作步。原生按同一轨迹的逻辑端归组。</p>
+          <div id="entry"></div>
+        </details>
+      </section>
+      <section id="request" class="panel">
+        <div class="section-heading">
+          <div>
+            <h2>请求与 token 路径</h2>
+            <p>从一个批次的继承或补入成员跳到该请求，还原其自回归步骤。</p>
+          </div>
+          <button id="slow">定位实验轮最长 ITL</button>
+        </div>
+        <div class="reqctrl">
+          <label
+            >数据侧<select id="reqside">
+              <option value="0">实验</option>
+              <option value="1">对照</option>
+            </select></label
+          ><label>请求<select id="req"></select></label
+          ><label>输出 token 序号<input type="number" min="1" value="1" id="token" /></label
+          ><button id="reqzoom">在泳道中放大</button>
+        </div>
+        <div id="path"></div>
+      </section>
+      <section id="ingress" class="panel">
+        <div class="section-heading">
+          <div>
+            <h2>链内收包与上传的关键路径</h2>
+            <p id="historynote"></p>
+          </div>
+          <button id="hostjump">打开主机诊断回放</button>
+        </div>
+        <details class="breakdown" open>
+          <summary>从 socket 轮询到上传返回 · 7 项</summary>
+          <div id="ingressparts"></div>
+        </details>
+        <details class="breakdown">
+          <summary>展开阻塞上传 RPC · 12 项主机关键路径</summary>
+          <p>
+            每条 RPC 取最后完成主机提交的 rank，只计落在同一链内空档、下一段选批前的部分。四个 rank 并发执行。
+          </p>
+          <div id="rpcparts"></div>
+        </details>
+      </section>
+      <section id="hardware" class="panel">
+        <div class="section-heading">
+          <div>
+            <h2>TP0 硬件交叠放大镜</h2>
+            <p>
+              单独诊断回放内连续 64 个层段的厂商 profiler 采样。上传流按实测流号、DMA
+              任务类型与名称筛选。这里沿用设备时钟，横轴单位为 µs。
+            </p>
+          </div>
+          <label
+            >硬件采样<select id="hwcase">
+              <option value="trace-thread">计算并行 · 诊断 R2</option>
+              <option value="trace-base">开始版本 · 诊断 R2</option>
+              <option value="trace-joint">合并进度 RPC · 诊断 R2</option>
+            </select></label
+          >
+        </div>
+        <div id="hwstat" class="hwstat"></div>
+        <div class="zoom">
+          <div>
+            <button id="hwfull">整个采样窗</button><button id="hwhit">下一处交叠</button
+            ><button id="hwcopy">下一次 DMA</button>
+          </div>
+          <div><button id="hwminus">缩小</button><button id="hwplus">放大</button></div>
+        </div>
+        <canvas id="hwplot" aria-label="实测 DMA 与模型算子交叠"></canvas>
+        <div id="hwdetail" class="detail"></div>
+      </section>
+      <section id="results" class="panel">
+        <div class="section-heading">
+          <div>
+            <h2>正式回放与同批原版</h2>
+            <p>
+              每行使用该组正式轮次的算术平均。打点诊断与硬件采样另列在条件选择器中。点击方案可查看一轮实测。
+            </p>
+          </div>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>方案</th>
+                <th>轮数</th>
+                <th>累计云时间 s</th>
+                <th>链内空档 s</th>
+                <th>整轮 s</th>
+                <th>元数据提交 ms/动作</th>
+                <th>ITL P95 ms</th>
+              </tr>
+            </thead>
+            <tbody id="tbody"></tbody>
+          </table>
+        </div>
+        <p class="note">
+          元数据列只计纯 decode，逐动作取四个 rank
+          中最长的元数据准备及提交时间（metadata_submit_ns，行映射用时在批次明细单列），再逐轮平均。链内空档计同一周期相邻层段之间未被云层段包络覆盖的时间。
+        </p>
+      </section>
+      <section class="panel methods">
+        <h2>设置与读图口径</h2>
+        <p>
+          一张物理 NPU 0 承载四个逻辑端，NPU 4–7 组成单个云侧 TP4。分段模型采用 FP16 eager，每个入口 16
+          条请求。A1 / A2 / A3 / B 的序列上限为 12 / 24 / 36 / 48，混合批 token 上限为 256 / 512 / 768 /
+          1024。端云经 TCP 中继互联。
+        </p>
+        <p>
+          计算并行版启用合并进度 RPC、各 rank
+          接收上传、独立发段线程及空闲读线程休眠。与原版的差值包含这些改动。预分配版为纯 decode 复用主机锁页与
+          NPU 元数据槽。提前填充版还能在上游段发射后准备下一段的继承行。已有组合回放启用的是合并进度 RPC
+          和提前填充。独立发段线程同时启用预分配的组合缺少同条件实测。
+        </p>
+        <p>
+          原版按实验批次、独立启动块及轮号匹配。历史原生 48 序列参照对齐 B 单批上限，64
+          序列参照对齐分段会话驻留数。三类实验使用相同请求轨迹。预热不计入泳道。原生的模型正向和采样有设备事件，内部
+          CPU 调度缺少打点。
+        </p>
+        <p>
+          控制器区间为主机墙钟，端卡 RPC 含主机等待。NPU
+          段和上传事件区间可含流内空闲。只记录用时的行映射、元数据提交和准备流在批次明细中展示，具备绝对起止的提前填充另有泳道。累计云时间采用运行期间的设备计量。单个动作取
+          TP4
+          包络，逐动作累计。云段间空档取客户端窗口内所有云段包络并集的补集，并去掉首段之前与末段之后的时间。多轨可以交叠，各轨耗时请分别解读。硬件放大镜独立计零，缺少与整轮单调时钟的精确共同锚点。
+        </p>
+        <details>
+          <summary>当前回放的原始来源与校时</summary>
+          <pre id="source"></pre>
+        </details>
+      </section>
+    </main>
+    <footer>端云推理实验室 · 离线实验报告</footer>
+    <script src="data/manifest.js"></script>
+    <script src="app.js"></script>
+    <script src="interaction.js"></script>
+    <script src="controls.js"></script>
+  </body>
+</html>
