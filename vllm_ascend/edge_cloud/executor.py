@@ -64,5 +64,9 @@ class SegmentExecutor:
     def rpc(self, method, *args):
         return self.engine.collective_rpc(method, args=args)
 
+    def submit(self, method, *args):
+        # The native MP executor orders these commands with all subsequent RPCs.
+        return self.engine.collective_rpc(method, args=args, non_block=True)
+
     def close(self):
         self.engine.shutdown()

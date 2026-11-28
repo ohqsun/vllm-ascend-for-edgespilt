@@ -42,6 +42,8 @@ class Cloud:
         self.sessions: dict[str, Admission] = {}
         self.waiting: dict[str, Admission] = {}
         self.uploads = {}
+        self.upload_futures = []
+        self.launch_futures = {}
         self.inflight: dict[tuple[int, int], Action] = {}
         self.cancelled: set[str] = set()
         self.history_ready = {}
@@ -135,25 +137,37 @@ class Cloud:
         if not staged:
             return
         started = time.monotonic_ns()
-        if len(staged) == 1:
+        if self.layout.overlap_uploads:
+            self.upload_futures.append(self.engine.submit("put_inputs", tuple(staged)))
+        elif len(staged) == 1:
             self.engine.rpc("put_input", *staged[0])
         else:
             self.engine.rpc("put_inputs", tuple(staged))
         submitted = time.monotonic_ns()
         self.uploads.update((unit.request, unit) for unit, _ in staged)
         self.observe("ingress_batch", requests=[unit.request for unit, _ in staged],
-                     start_ns=started, submitted_ns=submitted)
+                     start_ns=started, submitted_ns=submitted, asynchronous=self.layout.overlap_uploads)
         staged.clear()
 
     def receive_available(self, sock):
-        staged = [] if self.ingress_batch > 1 else None
+        staged = [] if self.ingress_batch > 1 or self.layout.overlap_uploads or self.layout.trace_upload else None
+        spans = [] if self.layout.trace_upload else None
         for _ in range(self.ingress_batch):
             try:
+                if spans is not None:
+                    begin = time.monotonic_ns()
                 peer, *wire = sock.recv_multipart(flags=zmq.DONTWAIT)
             except zmq.Again:
+                if spans is not None:
+                    spans.append(("socket", begin, time.monotonic_ns()))
                 break
+            if spans is not None:
+                received = time.monotonic_ns()
+                spans.append(("socket", begin, received))
             try:
                 msg, frames = unpack(wire)
+                if spans is not None:
+                    spans.append(("unpack", received, time.monotonic_ns()))
             except (ValueError, msgspec.DecodeError) as exc:
                 sock.send_multipart([peer, *pack(Message("error", "invalid", detail=str(exc)))])
                 continue
@@ -162,7 +176,11 @@ class Cloud:
             if staged and msg.kind != "work":
                 self.submit_inputs(staged)
             try:
+                if spans is not None:
+                    handling = time.monotonic_ns()
                 self.receive(sock, peer, msg, frames, staged)
+                if spans is not None:
+                    spans.append(("validate" if msg.kind == "work" else "control", handling, time.monotonic_ns()))
             except (ValueError, msgspec.DecodeError) as exc:
                 sock.send_multipart([peer, *pack(Message("error", msg.request, detail=str(exc)))])
         late = []
@@ -172,6 +190,8 @@ class Cloud:
             staged = [item for item in staged if item[0].entry == current]
         if staged:
             self.submit_inputs(staged)
+        if spans is not None:
+            self.observe("ingress_cpu", spans=spans)
         return late
 
     def submit_deferred(self, items):
@@ -186,17 +206,29 @@ class Cloud:
 
     def ready(self):
         if not self.uploads:
+            self.finish_upload_commands()
             return
-        ranks = self.engine.rpc("input_ready", list(self.uploads))
+        method = "input_ready_traced" if self.layout.trace_upload else "input_ready"
+        ranks = self.engine.rpc(method, list(self.uploads))
+        self.finish_upload_commands()
         for r in list(self.uploads):
             if all(r in rank for rank in ranks):
                 unit = self.uploads.pop(r)
-                activation_ns = max(rank[r] for rank in ranks)
+                stamps = [rank[r] for rank in ranks]
+                if self.layout.trace_upload:
+                    self.observe("upload_ranks", request=r, step=unit.step, entry=unit.entry, ranks=stamps)
+                    stamps = [s["ready_ns"] for s in stamps]
+                activation_ns = max(stamps)
                 ready_ns = max(self.history_ready[r], activation_ns)
                 self.plan.offer(unit, ready_ns)
                 self.observe("ready", unit=unit, ready_ns=ready_ns, activation_ns=activation_ns,
                              kv_ns=self.history_ready[r],
                              enq_ns=time.monotonic_ns())
+
+    def finish_upload_commands(self):
+        for future in self.upload_futures:
+            future.result()
+        self.upload_futures.clear()
 
     def dispatch(self):
         if len(self.inflight) >= self.layout.inflight:
@@ -212,7 +244,13 @@ class Cloud:
                 and all(u.phase == "decode" and u.count == 1 for u in action.members)):
             ahead = tuple(self.ledger.table(u, action.stage + 1) for u in action.members)
         submitted = time.monotonic_ns()
-        if ahead:
+        # With packed uploads, preserve the normal post-launch socket drain: an
+        # earlier freeze can strand newly arriving deep members for a whole chain.
+        async_launch = self.layout.overlap_uploads and not self.layout.pack_decode_uploads
+        if async_launch:
+            args = (action, tables, ahead) if ahead else (action, tables)
+            self.launch_futures[action.cycle, action.stage] = self.engine.submit("launch", *args)
+        elif ahead:
             self.engine.rpc("launch", action, tables, ahead)
         else:
             self.engine.rpc("launch", action, tables)
@@ -220,6 +258,7 @@ class Cloud:
         self.inflight[action.cycle, action.stage] = action
         self.observe("plan", action=action, prep_ns=prep_ns, freeze_ns=frozen,
                      v_ns=submitted, pick_ns=frozen, launch_return_ns=returned,
+                     asynchronous=async_launch,
                      kv_pages=sum(len(t) for t in tables), **self.plan.last_decision)
 
     def retire(self, sock):
@@ -227,6 +266,10 @@ class Cloud:
             return
         keys = list(self.inflight)
         ranks = self.engine.rpc("poll", keys)
+        for key in keys:
+            future = self.launch_futures.pop(key, None)
+            if future is not None:
+                future.result()
         for key in keys:
             if not all(key in rank for rank in ranks):
                 continue
@@ -267,7 +310,9 @@ class Cloud:
                 if trace:
                     loop_ns = time.monotonic_ns()
                 late = None
-                if sock.poll(0 if busy else min(1000, max(1, int(1000 * self.lease_seconds)))):
+                readable = sock.poll(0 if busy else min(1000, max(1, int(1000 * self.lease_seconds))))
+                poll_end = time.monotonic_ns() if self.layout.trace_upload else None
+                if readable:
                     late = self.receive_available(sock)
                 if trace:
                     received_ns = time.monotonic_ns()
@@ -280,7 +325,7 @@ class Cloud:
                     admitted_ns = time.monotonic_ns()
                 self.ready()
                 if trace and busy:
-                    self.observe("control_pass", start_ns=loop_ns, received_ns=received_ns,
+                    self.observe("control_pass", start_ns=loop_ns, poll_end_ns=poll_end, received_ns=received_ns,
                                  retired_ns=retired_ns, admitted_ns=admitted_ns, ready_ns=time.monotonic_ns())
                 self.dispatch()
                 if late:

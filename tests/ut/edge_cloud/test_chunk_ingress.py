@@ -98,6 +98,48 @@ def test_unrelated_upload_can_follow_dispatch_and_cancel_before_submission():
     rpc.assert_called_once_with("drop_input", "a")
 
 
+def test_overlapped_submission_preserves_order_and_waits_for_each_rank():
+    layout = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True)
+    cloud, rpc, sock = setup_cloud(2, layout)
+    future = Mock()
+    cloud.engine.submit = Mock(return_value=future)
+    sock.messages.extend(map(upload, ("a", "b")))
+    cloud.receive_available(sock)
+    method, payload = cloud.engine.submit.call_args.args
+    assert method == "put_inputs" and [u.request for u, _ in payload] == ["a", "b"]
+    assert not cloud.plan.queued
+    rpc.return_value = [{"a": 10, "b": 20}, {"a": 12}]
+    cloud.ready()
+    assert list(cloud.uploads) == ["b"] and cloud.plan.queued == {"a"}
+    future.result.assert_called_once_with()
+
+
+def test_cancel_after_async_upload_preserves_tp_command_order():
+    layout = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True)
+    cloud, rpc, sock = setup_cloud(2, layout)
+    order = []
+    cloud.engine.submit = Mock(side_effect=lambda *args: order.append(args[0]) or Mock())
+    rpc.side_effect = lambda *args: order.append(args[0]) or []
+    sock.messages.extend((upload("a"), [b"p", *pack(Message("cancel", "a"))]))
+    cloud.receive_available(sock)
+    cloud.ready()
+    assert order == ["put_inputs", "drop_input"]
+    assert not cloud.uploads and not cloud.upload_futures and "a" not in cloud.sessions
+
+
+def test_shared_decode_storage_fits_each_members_reserved_ingress():
+    layout = Layout((1, 3), (4, 8), (3, 6), upload_tokens=(1, 6))
+    worker = SimpleNamespace(layout=layout)
+    def can(*units):
+        return SegmentWorker._can_pack_uploads(worker, [(u, ()) for u in units])
+    def decode(r, entry, start):
+        return Work(r, 1, entry, start, 1, "decode", True)
+    assert can(decode("a", 1, 8), decode("b", 1, 9))
+    assert not can(decode("a", 0, 8), decode("b", 1, 9))
+    assert not can(decode("a", 1, 0), decode("b", 1, 9))
+    assert not can(decode("a", 1, 8), Work("p", 0, 1, 0, 1, "prefill", True))
+
+
 def test_rank_rejects_duplicate_batch_before_uploading_any_member():
     worker = SimpleNamespace(inputs={}, put_input=Mock())
     unit = Work("r", 0, 0, 0, 1, "prefill", True)
