@@ -32,9 +32,12 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     pack_decode_uploads: bool = False
     fuse_upload_progress: bool = False
     overlap_b_only: bool = False
+    concurrent_ingress: bool = False
     decode_workspace: Literal["standard", "reuse", "ahead", "direct"] = "standard"
 
     def __post_init__(self):
+        if self.concurrent_ingress and not self.fuse_upload_progress:
+            raise ValueError("concurrent worker intake requires fused progress")
         if self.overlap_b_only and (not self.pack_decode_uploads or self.fuse_upload_progress):
             raise ValueError("B-only overlap requires packed uploads and separate progress")
         if self.fuse_upload_progress and not self.pack_decode_uploads:

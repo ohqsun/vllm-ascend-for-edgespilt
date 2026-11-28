@@ -173,6 +173,35 @@ def test_joint_progress_retains_early_rank_results_until_all_arrive():
     assert not cloud.partial_reports
 
 
+def test_concurrent_ingress_cannot_launch_again_before_all_ranks_finish_issuing():
+    cfg = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True, pack_decode_uploads=True,
+                 fuse_upload_progress=True, concurrent_ingress=True)
+    cloud, rpc, sock = setup_cloud(2, cfg)
+    cloud.inflight[1, 0] = object()
+    cloud.awaiting_launch = True
+    rpc.return_value = [([], {}, True), ([], {}, False)]
+    cloud.ingress_progress(sock)
+    cloud.plan.next_action = Mock(return_value=None)
+    cloud.dispatch()
+    cloud.plan.next_action.assert_not_called()
+    rpc.return_value = [([], {}, True), ([], {}, True)]
+    cloud.ingress_progress(sock)
+    cloud.dispatch()
+    cloud.plan.next_action.assert_called_once()
+
+
+def test_worker_surfaces_background_forward_failure_before_retiring_or_reusing_state():
+    task = Mock()
+    task.done.return_value = True
+    task.result.side_effect = RuntimeError("forward failed")
+    worker = SimpleNamespace(layout=SimpleNamespace(concurrent_ingress=True), forward_task=task,
+                             put_inputs=Mock(), retire=Mock())
+    with pytest.raises(RuntimeError, match="forward failed"):
+        SegmentWorker.ingress_progress(worker, ["incoming"], [], [(1, 0)])
+    worker.put_inputs.assert_called_once_with(["incoming"])
+    worker.retire.assert_not_called()
+
+
 def test_joint_ready_rechecks_a_missing_rank_at_the_freeze_boundary():
     cfg = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True,
                  pack_decode_uploads=True, fuse_upload_progress=True)

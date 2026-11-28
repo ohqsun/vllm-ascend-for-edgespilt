@@ -45,6 +45,7 @@ class Cloud:
         self.upload_futures = []
         self.launch_futures = {}
         self.pending_ingress = []
+        self.awaiting_launch = False
         self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
         self.cancelled: set[str] = set()
@@ -249,7 +250,7 @@ class Cloud:
         self.upload_futures.clear()
 
     def dispatch(self):
-        if len(self.inflight) >= self.layout.inflight:
+        if self.awaiting_launch or len(self.inflight) >= self.layout.inflight:
             return
         prep_ns = time.monotonic_ns()
         action = self.plan.next_action()
@@ -265,7 +266,10 @@ class Cloud:
         # With packed uploads, preserve the normal post-launch socket drain: an
         # earlier freeze can strand newly arriving deep members for a whole chain.
         async_launch = self.layout.overlap_uploads and not self.layout.pack_decode_uploads
-        if async_launch:
+        if self.layout.concurrent_ingress:
+            self.engine.rpc("start_launch", action, tables, ahead)
+            self.awaiting_launch = True
+        elif async_launch:
             args = (action, tables, ahead) if ahead else (action, tables)
             self.launch_futures[action.cycle, action.stage] = self.engine.submit("launch", *args)
         elif ahead:
@@ -276,7 +280,7 @@ class Cloud:
         self.inflight[action.cycle, action.stage] = action
         self.observe("plan", action=action, prep_ns=prep_ns, freeze_ns=frozen,
                      v_ns=submitted, pick_ns=frozen, launch_return_ns=returned,
-                     asynchronous=async_launch,
+                     asynchronous=async_launch, concurrent_ingress=self.layout.concurrent_ingress,
                      kv_pages=sum(len(t) for t in tables), **self.plan.last_decision)
 
     def retire(self, sock):
@@ -303,7 +307,13 @@ class Cloud:
         if items:
             self.observe("progress_rpc", requests=[u.request for u, _ in items],
                          start_ns=started, submitted_ns=time.monotonic_ns())
-        for i, (finished, _) in enumerate(ranks):
+        if self.layout.concurrent_ingress:
+            outstanding = not all(report[2] for report in ranks)
+            if self.awaiting_launch and not outstanding and self.layout.trace_prepare:
+                self.observe("host_launch_completed", ns=time.monotonic_ns(), action=next(reversed(self.inflight)))
+            self.awaiting_launch = outstanding
+        for i, report in enumerate(ranks):
+            finished = report[0]
             for key, report in finished:
                 key = tuple(key)
                 parts = self.partial_reports.setdefault(key, {})
@@ -315,7 +325,7 @@ class Cloud:
             if len(parts) == len(ranks):
                 del self.partial_reports[key]
                 self.complete(sock, key, [parts[i] for i in range(len(ranks))])
-        return [ready for _, ready in ranks]
+        return [report[1] for report in ranks]
 
     def complete(self, sock, key, reports):
         action = self.inflight.pop(key)

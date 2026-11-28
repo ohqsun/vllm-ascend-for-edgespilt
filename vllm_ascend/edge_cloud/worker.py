@@ -4,6 +4,7 @@
 """Segment RPCs run in the same persistent vLLM workers on every TP rank."""
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -141,12 +142,28 @@ class SegmentWorker(NPUWorker):
         self.force_eager = False
         torch.npu.synchronize(self.device)
         self.timer = EventClock(self.compute)
+        self.forward_task = None
+        self.forward_pool = None
+        if layout.concurrent_ingress and extra["entries"] is None:
+            self.forward_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cloud-forward",
+                                                   initializer=torch.npu.set_device, initargs=(self.device,))
+
+    def shutdown(self):
+        pool = getattr(self, "forward_pool", None)
+        if pool is not None:
+            pool.shutdown(wait=True)
+        super().shutdown()
+
+    def start_launch(self, action, tables, next_tables=()):
+        if self.forward_task is not None:
+            raise RuntimeError("previous host launch still outstanding")
+        self.forward_task = self.forward_pool.submit(self.launch, action, tables, next_tables)
 
     def clock(self, stamp) -> int:
         return self.timer.time_ns(stamp)
 
     def _refresh_clock(self):
-        if not self.inputs and not self.running and not self.carry:
+        if self.forward_task is None and not self.inputs and not self.running and not self.carry:
             self.timer = self.timer.refresh_if_idle(self.compute)
 
     def capacity(self):
@@ -326,10 +343,19 @@ class SegmentWorker(NPUWorker):
         """Process one FIFO intake, reap locally finished device work, then sample readiness."""
         if items:
             self.put_inputs(items)
-        completed = [(key, self.retire(key)) for key in keys
+        # While the forward thread builds a segment, this MP thread owns H2D.
+        # It only publishes new inputs; retire and the next launch wait for the
+        # writer of running/carry/scratch state to finish the current host launch.
+        launched = True
+        if self.layout.concurrent_ingress and self.forward_task is not None:
+            launched = self.forward_task.done()
+            if launched:
+                self.forward_task.result()
+                self.forward_task = None
+        completed = [(key, self.retire(key)) for key in (keys if launched else ())
                      if key in self.running and self.running[key].safe.query()]
         ready = self.input_ready_traced(requests) if self.layout.trace_upload else self.input_ready(requests)
-        return completed, ready
+        return (completed, ready, launched) if self.layout.concurrent_ingress else (completed, ready)
 
     def input_ready_traced(self, requests):
         reports = {}
