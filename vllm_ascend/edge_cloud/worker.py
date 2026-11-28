@@ -46,6 +46,8 @@ class Running:
     graph_copies: tuple = ()
     preparation: tuple = ()
     workspace: DecodeWorkspace | None = None
+    ahead_timing: tuple = ()
+    inherited_prepared: int = 0
 
 
 class SegmentWorker(NPUWorker):
@@ -106,8 +108,10 @@ class SegmentWorker(NPUWorker):
         )
         self.free_slots = list(range(layout.inflight))
         self.decode_free = []
+        self.decode_prefix = {}
         if extra["entries"] is None and layout.decode_workspace != "standard":
-            self.decode_free = [DecodeWorkspace(layout, self.device) for _ in range(layout.inflight)]
+            self.decode_free = [DecodeWorkspace(layout, self.device) for _ in range(
+                layout.inflight + int(layout.decode_workspace == "ahead"))]
         self.inputs = {}
         self.carry = {}
         self.running: dict[tuple[int, int], Running] = {}
@@ -245,23 +249,27 @@ class SegmentWorker(NPUWorker):
             self.graphs.capture(keys)
 
     @torch.inference_mode()
-    def launch(self, action: Action, tables: Tables):
+    def launch(self, action: Action, tables: Tables, next_tables: Tables = ()):
+        prefix_buffer = self.decode_prefix.pop((action.cycle, action.stage), None)
         trace = self.layout.trace_prepare
         begin_ns = time.monotonic_ns() if trace else 0
         use_workspace = self.layout.decode_workspace != "standard" and all(
             u.phase == "decode" and u.count == 1 for u in action.members)
-        workspace = self.decode_free.pop() if use_workspace else None
-        rows = self._rows(action.members, tables)
+        workspace = prefix_buffer
+        if use_workspace and workspace is None:
+            workspace = self.decode_free.pop()
+        inherited = action.inherited if use_workspace and prefix_buffer is not None else 0
+        rows = self._rows(action.members[inherited:], tables[inherited:])
         rows_ns = time.monotonic_ns() if trace else 0
         with torch.npu.stream(self.prepare_stream):
             if trace:
                 prepare_start = event()
                 prepare_start.record()
             attention = self.attn[action.stage]
-            if workspace is None:
+            if not use_workspace:
                 batch = attention.prepare(rows)
             else:
-                workspace.fill(rows, 0)
+                workspace.fill(rows, inherited)
                 batch = workspace.batch(attention, action.members)
             prepared = event() if trace else torch.npu.Event()
             prepared.record()
@@ -298,8 +306,23 @@ class SegmentWorker(NPUWorker):
                 host = self._to_host(output)
                 safe = event()
                 safe.record()
+        ahead_timing = ()
+        if next_tables:
+            # FCFS additions are still chosen by the controller at the next boundary.
+            next_buffer = self.decode_free.pop()
+            ahead_start = time.monotonic_ns() if trace else 0
+            with torch.npu.stream(self.prepare_stream):
+                if trace:
+                    first = event()
+                    first.record()
+                next_buffer.fill(self._rows(action.members, next_tables), 0)
+                if trace:
+                    last = event()
+                    last.record()
+                    ahead_timing = (time.monotonic_ns() - ahead_start, first, last)
+            self.decode_prefix[action.cycle, action.stage + 1] = next_buffer
         self.running[action.cycle, action.stage] = Running(
-            start, packed, end, safe, host, (batch, chunks, output), slot, mode, graph_copies, preparation, workspace
+            start, packed, end, safe, host, (batch, chunks, output), slot, mode, graph_copies, preparation, workspace, ahead_timing, inherited
         )
 
     def poll(self, keys):
@@ -314,7 +337,16 @@ class SegmentWorker(NPUWorker):
         duration = item.start.elapsed_time(item.end)
         end_ns = start_ns + round(duration * 1e6)
         metrics = {}
+        if item.ahead_timing:
+            host_ns, first, last = item.ahead_timing
+            metrics["ahead_submit_ns"] = host_ns
+            # A producer may retire before its independent preparation stream finishes.
+            # Read device timing only if complete, without synchronizing the hot path.
+            if last.query():
+                metrics["ahead_start_ns"] = self.clock(first)
+                metrics["ahead_end_ns"] = self.clock(last)
         if item.preparation:
+            metrics["inherited_prepared"] = item.inherited_prepared
             begin, rows, issued, first, last = item.preparation
             metrics.update(rows_cpu_ns=rows-begin, metadata_submit_ns=issued-rows,
                            prepare_stream_ms=first.elapsed_time(last))

@@ -191,8 +191,15 @@ class Cloud:
             return
         frozen = time.monotonic_ns()
         tables = tuple(self.ledger.table(u, action.stage) for u in action.members)
+        ahead = ()
+        if (self.layout.decode_workspace == "ahead" and action.stage < self.layout.b
+                and all(u.phase == "decode" and u.count == 1 for u in action.members)):
+            ahead = tuple(self.ledger.table(u, action.stage + 1) for u in action.members)
         submitted = time.monotonic_ns()
-        self.engine.rpc("launch", action, tables)
+        if ahead:
+            self.engine.rpc("launch", action, tables, ahead)
+        else:
+            self.engine.rpc("launch", action, tables)
         returned = time.monotonic_ns() if self.layout.trace_prepare else None
         self.inflight[action.cycle, action.stage] = action
         self.observe("plan", action=action, prep_ns=prep_ns, freeze_ns=frozen,
