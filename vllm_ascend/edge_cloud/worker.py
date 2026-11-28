@@ -3,6 +3,7 @@
 
 """Segment RPCs run in the same persistent vLLM workers on every TP rank."""
 
+import select
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -163,6 +164,19 @@ class SegmentWorker(NPUWorker):
         self.launch_wakeup = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.launch_wakeup.connect(address)
         self.launch_wakeup.setblocking(False)
+        return self.launch_wakeup.getsockname()
+
+    def park_host_launch(self, epoch):
+        # Keep the native MP reader out of its Python SHM polling loop while
+        # the forward thread is issuing work. Either input or a completed host
+        # launch wakes the controller, which releases this wait on every rank.
+        until = time.monotonic() + 0.020
+        while self.forward_task is not None and not self.forward_task.done():
+            left = until - time.monotonic()
+            if left <= 0 or not select.select([self.launch_wakeup], [], [], left)[0]:
+                break
+            if self.launch_wakeup.recv(8) == epoch:
+                break
 
     def _wake_controller(self, _future):
         try:

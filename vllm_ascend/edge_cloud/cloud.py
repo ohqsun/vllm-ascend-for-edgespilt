@@ -369,7 +369,8 @@ class Cloud:
                 waiter = zmq.Poller()
                 waiter.register(sock, zmq.POLLIN)
                 waiter.register(wake.fileno(), zmq.POLLIN)
-                self.engine.rpc("set_launch_wakeup", wake.getsockname())
+                peers = self.engine.rpc("set_launch_wakeup", wake.getsockname())
+                epoch = 0
             while True:
                 busy = bool(self.inflight or self.uploads or self.plan.queued or self.plan.chain)
                 trace = self.layout.trace_prepare
@@ -377,7 +378,16 @@ class Cloud:
                     loop_ns = time.monotonic_ns()
                 late = None
                 if wake is not None and self.awaiting_launch:
+                    epoch += 1
+                    stamp = epoch.to_bytes(8, "little")
+                    parked = self.engine.submit("park_host_launch", stamp)
                     events = dict(waiter.poll(10))
+                    for peer in peers:
+                        try:
+                            wake.sendto(stamp, peer)
+                        except BlockingIOError:
+                            pass  # Each rank also leaves its park on timeout.
+                    parked.result()
                     if wake.fileno() in events:
                         while True:
                             try:

@@ -200,9 +200,14 @@ def test_host_launch_wakes_controller_only_after_future_completion():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
         listener.bind(("127.0.0.1", 0))
         listener.settimeout(1)
-        SegmentWorker.set_launch_wakeup(rank, listener.getsockname())
+        peer = SegmentWorker.set_launch_wakeup(rank, listener.getsockname())
         try:
             SegmentWorker.start_launch(rank, object(), ())
+            listener.sendto(b"old", peer)
+            listener.sendto(b"current", peer)
+            SegmentWorker.park_host_launch(rank, b"current")
+            with pytest.raises(BlockingIOError):
+                rank.launch_wakeup.recv(8)
             task.set_result(None)
             assert listener.recv(8) == b"1" and rank.forward_task.done()
         finally:
