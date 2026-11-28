@@ -140,6 +140,45 @@ def test_shared_decode_storage_fits_each_members_reserved_ingress():
     assert not can(decode("a", 1, 8), Work("p", 0, 1, 0, 1, "prefill", True))
 
 
+def test_joint_progress_retains_early_rank_results_until_all_arrive():
+    cfg = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True,
+                 pack_decode_uploads=True, fuse_upload_progress=True)
+    cloud, rpc, sock = setup_cloud(3, cfg)
+    key = (4, 1)
+    cloud.inflight[key] = object()
+    cloud.complete = Mock(side_effect=lambda sock, k, reports: cloud.inflight.pop(k))
+    rpc.return_value = [([(key, "rank0")], {}), ([], {})]
+    cloud.ingress_progress(sock)
+    cloud.complete.assert_not_called()
+    rpc.return_value = [([], {}), ([(key, "rank1")], {})]
+    cloud.ingress_progress(sock)
+    cloud.complete.assert_called_once_with(sock, key, ["rank0", "rank1"])
+    assert not cloud.partial_reports
+
+
+def test_joint_ready_rechecks_a_missing_rank_at_the_freeze_boundary():
+    cfg = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True,
+                 pack_decode_uploads=True, fuse_upload_progress=True)
+    cloud, rpc, sock = setup_cloud(2, cfg)
+    sock.messages.append(upload("a"))
+    cloud.receive_available(sock)
+    rpc.return_value = [{"a": 30}, {"a": 35}]
+    cloud.ready([{"a": 30}, {}])
+    rpc.assert_called_once_with("input_ready", ["a"])
+    assert cloud.plan.queued == {"a"}
+
+
+def test_joint_cancel_before_issue_cannot_upload_stale_session():
+    cfg = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True,
+                 pack_decode_uploads=True, fuse_upload_progress=True)
+    cloud, rpc, sock = setup_cloud(3, cfg)
+    sock.messages.extend((upload("a"), [b"p", *pack(Message("cancel", "a"))]))
+    cloud.receive_available(sock)
+    assert not cloud.pending_ingress and not cloud.uploads
+    assert cloud.ingress_progress(sock) is None
+    rpc.assert_called_once_with("drop_input", "a")
+
+
 def test_rank_rejects_duplicate_batch_before_uploading_any_member():
     worker = SimpleNamespace(inputs={}, put_input=Mock())
     unit = Work("r", 0, 0, 0, 1, "prefill", True)

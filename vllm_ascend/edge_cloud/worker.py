@@ -322,6 +322,15 @@ class SegmentWorker(NPUWorker):
         return {r: self.clock(self.inputs[r][1]) for r in requests
                 if r in self.inputs and self.inputs[r][1].query()}
 
+    def ingress_progress(self, items, requests, keys):
+        """Process one FIFO intake, reap locally finished device work, then sample readiness."""
+        if items:
+            self.put_inputs(items)
+        completed = [(key, self.retire(key)) for key in keys
+                     if key in self.running and self.running[key].safe.query()]
+        ready = self.input_ready_traced(requests) if self.layout.trace_upload else self.input_ready(requests)
+        return completed, ready
+
     def input_ready_traced(self, requests):
         reports = {}
         for request, ready in self.input_ready(requests).items():

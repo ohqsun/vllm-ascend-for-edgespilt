@@ -44,6 +44,8 @@ class Cloud:
         self.uploads = {}
         self.upload_futures = []
         self.launch_futures = {}
+        self.pending_ingress = []
+        self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
         self.cancelled: set[str] = set()
         self.history_ready = {}
@@ -83,6 +85,8 @@ class Cloud:
                 self.observe("cloud_admitted", request=request, ns=time.monotonic_ns())
 
     def release(self, request):
+        if self.pending_ingress:
+            self.pending_ingress = [item for item in self.pending_ingress if item[0].request != request]
         self.engine.rpc("drop_input", request)
         self.ledger.release(request)
         self.sessions.pop(request, None)
@@ -135,6 +139,11 @@ class Cloud:
 
     def submit_inputs(self, staged):
         if not staged:
+            return
+        if self.layout.fuse_upload_progress:
+            self.pending_ingress.extend(staged)
+            self.uploads.update((unit.request, unit) for unit, _ in staged)
+            staged.clear()
             return
         started = time.monotonic_ns()
         if self.layout.overlap_uploads:
@@ -204,12 +213,13 @@ class Cloud:
                 pending.append(item)
         self.submit_inputs(pending)
 
-    def ready(self):
+    def ready(self, ranks=None):
         if not self.uploads:
             self.finish_upload_commands()
             return
         method = "input_ready_traced" if self.layout.trace_upload else "input_ready"
-        ranks = self.engine.rpc(method, list(self.uploads))
+        if ranks is None or any(any(r not in rank for rank in ranks) for r in self.uploads):
+            ranks = self.engine.rpc(method, list(self.uploads))
         self.finish_upload_commands()
         for r in list(self.uploads):
             if all(r in rank for rank in ranks):
@@ -273,31 +283,57 @@ class Cloud:
         for key in keys:
             if not all(key in rank for rank in ranks):
                 continue
-            action = self.inflight.pop(key)
-            reports = self.engine.rpc("retire", key)
-            frames = reports[0]["frames"]
-            for report in reports:
-                del report["frames"]
-            start = min(r["s_ns"] for r in reports)
-            end = max(r["e_ns"] for r in reports)
-            available = max(r["f_ns"] for r in reports)
-            self.observe("completed", action=action, ranks=reports, s_ns=start, e_ns=end,
-                         f_ns=available, npu_ms=(end - start) / 1e6, omega_ns=time.monotonic_ns(),
-                         layout_bytes=2 * action.rows * self.row_bytes)
-            if action.stage != self.layout.b:
-                continue
-            counts = [u.count for u in action.members]
-            for unit, pair in zip(action.members, split_frames(frames, counts, self.row_bytes),
-                                  strict=True):
-                r = unit.request
-                self.ledger.finish(unit)
-                self.history_ready[r] = end
-                if r in self.cancelled:
-                    self.release(r)
-                else:
-                    sock.send_multipart([self.sessions[r].peer,
-                                         *pack(Message("result", r, work=unit), pair)])
-                    self.observe("egress", unit=unit, sent_ns=time.monotonic_ns())
+            self.complete(sock, key, self.engine.rpc("retire", key))
+
+    def ingress_progress(self, sock):
+        if not self.inflight and not self.uploads:
+            return None
+        items = tuple(self.pending_ingress)
+        self.pending_ingress.clear()
+        started = time.monotonic_ns()
+        ranks = self.engine.rpc("ingress_progress", items, list(self.uploads), list(self.inflight))
+        if items:
+            self.observe("progress_rpc", requests=[u.request for u, _ in items],
+                         start_ns=started, submitted_ns=time.monotonic_ns())
+        for i, (finished, _) in enumerate(ranks):
+            for key, report in finished:
+                key = tuple(key)
+                parts = self.partial_reports.setdefault(key, {})
+                parts[i] = report
+        # A rank may finish early. Publish bytes and release the session only
+        # after every member of the TP group reported the same action.
+        for key in list(self.inflight):
+            parts = self.partial_reports.get(key, {})
+            if len(parts) == len(ranks):
+                del self.partial_reports[key]
+                self.complete(sock, key, [parts[i] for i in range(len(ranks))])
+        return [ready for _, ready in ranks]
+
+    def complete(self, sock, key, reports):
+        action = self.inflight.pop(key)
+        frames = reports[0]["frames"]
+        for report in reports:
+            del report["frames"]
+        start = min(r["s_ns"] for r in reports)
+        end = max(r["e_ns"] for r in reports)
+        available = max(r["f_ns"] for r in reports)
+        self.observe("completed", action=action, ranks=reports, s_ns=start, e_ns=end,
+                     f_ns=available, npu_ms=(end - start) / 1e6, omega_ns=time.monotonic_ns(),
+                     layout_bytes=2 * action.rows * self.row_bytes)
+        if action.stage != self.layout.b:
+            return
+        counts = [u.count for u in action.members]
+        for unit, pair in zip(action.members, split_frames(frames, counts, self.row_bytes),
+                              strict=True):
+            r = unit.request
+            self.ledger.finish(unit)
+            self.history_ready[r] = end
+            if r in self.cancelled:
+                self.release(r)
+            else:
+                sock.send_multipart([self.sessions[r].peer,
+                                     *pack(Message("result", r, work=unit), pair)])
+                self.observe("egress", unit=unit, sent_ns=time.monotonic_ns())
 
     def serve(self, endpoint):
         ctx = zmq.Context()
@@ -316,14 +352,24 @@ class Cloud:
                     late = self.receive_available(sock)
                 if trace:
                     received_ns = time.monotonic_ns()
-                self.retire(sock)
+                ready_snapshot = None
+                if self.layout.fuse_upload_progress:
+                    ready_snapshot = self.ingress_progress(sock)
+                else:
+                    self.retire(sock)
                 if trace:
                     retired_ns = time.monotonic_ns()
                 self.expire(sock)
                 self.admit(sock)
                 if trace:
                     admitted_ns = time.monotonic_ns()
-                self.ready()
+                self.ready(ready_snapshot)
+                if (self.layout.fuse_upload_progress and self.plan.chain
+                        and len(self.inflight) < self.layout.inflight and sock.poll(0)):
+                    # Pick up bytes that arrived during progress without waiting
+                    # for future packets or prioritizing an entry by cut depth.
+                    self.receive_available(sock)
+                    self.ready(self.ingress_progress(sock))
                 if trace and busy:
                     self.observe("control_pass", start_ns=loop_ns, poll_end_ns=poll_end, received_ns=received_ns,
                                  retired_ns=retired_ns, admitted_ns=admitted_ns, ready_ns=time.monotonic_ns())

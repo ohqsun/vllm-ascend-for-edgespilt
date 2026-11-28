@@ -30,9 +30,12 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     trace_upload: bool = False
     overlap_uploads: bool = False
     pack_decode_uploads: bool = False
+    fuse_upload_progress: bool = False
     decode_workspace: Literal["standard", "reuse", "ahead", "direct"] = "standard"
 
     def __post_init__(self):
+        if self.fuse_upload_progress and not self.pack_decode_uploads:
+            raise ValueError("joint ingress progress requires packed uploads")
         if self.pack_decode_uploads and not self.overlap_uploads:
             raise ValueError("packed decode uploads require rank-local overlapped uploads")
         if self.defer_unrelated_uploads and self.overlap_uploads:
