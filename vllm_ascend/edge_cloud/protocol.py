@@ -28,6 +28,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     trace_prepare: bool = False
     defer_unrelated_uploads: bool = False
     trace_upload: bool = False
+    trace_upload_device_events: bool = True
     overlap_uploads: bool = False
     pack_decode_uploads: bool = False
     fuse_upload_progress: bool = False

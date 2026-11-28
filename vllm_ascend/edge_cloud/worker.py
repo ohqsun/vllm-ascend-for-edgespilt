@@ -218,17 +218,20 @@ class SegmentWorker(NPUWorker):
         if trace is not None:
             viewed = time.monotonic_ns()
             trace["host"].append(("wire", begin, viewed))
+        measure_device = trace is not None and self.layout.trace_upload_device_events
         pinned = view.pin_memory()
         if trace is not None:
             pinned_ns = time.monotonic_ns()
             trace["host"].append(("pin", viewed, pinned_ns))
+        if measure_device:
             first = event()
             first.record()
         device = pinned.to(self.device, non_blocking=True)
-        if trace is not None:
+        if measure_device:
             end = event()
             end.record()
             trace["device"].append(("h2d", first, end))
+        if trace is not None:
             trace["host"].append(("h2d_submit", pinned_ns, time.monotonic_ns()))
         return device
 
@@ -267,16 +270,19 @@ class SegmentWorker(NPUWorker):
                     if trace is not None:
                         trace["host"].append(("allocate", begin, time.monotonic_ns()))
                 group = get_tp_group()
+                measure_device = trace is not None and self.layout.trace_upload_device_events
                 if trace is not None:
                     begin = time.monotonic_ns()
+                if measure_device:
                     first = event()
                     first.record()
                 for tensor in pair:
                     group.broadcast(tensor)
-                if trace is not None:
+                if measure_device:
                     end = event()
                     end.record()
                     trace["device"].append(("broadcast", first, end))
+                if trace is not None:
                     trace["host"].append(("broadcast_submit", begin, time.monotonic_ns()))
             ready = event()
             ready.record()

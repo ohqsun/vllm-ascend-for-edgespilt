@@ -7,6 +7,19 @@ from vllm_ascend.edge_cloud.protocol import Layout, Work
 from vllm_ascend.edge_cloud.worker import SegmentWorker
 
 
+def test_host_only_upload_timing_avoids_device_events(edge_cloud_target, monkeypatch):
+    cfg = Layout((2, 4), (8, 16), (4, 8), trace_upload=True, trace_upload_device_events=False)
+    worker = SimpleNamespace(layout=cfg, device=torch.device("npu:0"), dtype=torch.float16, width=4)
+    def unexpected_event():
+        raise AssertionError("host-only timing recorded a device event")
+    monkeypatch.setattr("vllm_ascend.edge_cloud.worker.event", unexpected_event)
+    trace = {"host": [], "device": []}
+    expected = torch.arange(4, dtype=torch.float16).reshape(1, 4)
+    actual = SegmentWorker._from_wire(worker, expected.numpy().tobytes(), 1, trace)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
+    assert not trace["device"] and [r[0] for r in trace["host"]] == ["wire", "pin", "h2d_submit"]
+
+
 def test_packed_wire_order_and_lifetime(edge_cloud_target):
     """Verify both planes for every request on an actual upload stream."""
     cfg = Layout((2, 4), (8, 16), (4, 8), overlap_uploads=True, pack_decode_uploads=True)
