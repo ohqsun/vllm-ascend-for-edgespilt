@@ -27,9 +27,16 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
     trace_prepare: bool = False
     defer_unrelated_uploads: bool = False
+    trace_upload: bool = False
+    overlap_uploads: bool = False
+    pack_decode_uploads: bool = False
     decode_workspace: Literal["standard", "reuse", "ahead", "direct"] = "standard"
 
     def __post_init__(self):
+        if self.pack_decode_uploads and not self.overlap_uploads:
+            raise ValueError("packed decode uploads require rank-local overlapped uploads")
+        if self.defer_unrelated_uploads and self.overlap_uploads:
+            raise ValueError("choose either FCFS overlapped uploads or deferred uploads")
         if not self.cuts or min(self.cuts) < 1 or any(
             b <= a for a, b in zip(self.cuts, self.cuts[1:])
         ):

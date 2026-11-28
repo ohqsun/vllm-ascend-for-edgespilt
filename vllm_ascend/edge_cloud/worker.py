@@ -131,6 +131,7 @@ class SegmentWorker(NPUWorker):
             self.boundary_free = [self.scratch.new_empty((2, capacity, self.width))
                                   for _ in range(layout.inflight + 1)]
         self.inputs = {}
+        self.upload_traces = {}
         self.carry = {}
         self.running: dict[tuple[int, int], Running] = {}
         self.generators = {}
@@ -192,11 +193,27 @@ class SegmentWorker(NPUWorker):
         self.carry.pop(action.cycle, None)
         return report
 
-    def _from_wire(self, raw, count):
-        data = torch.frombuffer(bytearray(raw), dtype=torch.uint8)
-        return data.view(self.dtype).reshape(count, self.width).pin_memory().to(
-            self.device, non_blocking=True
-        )
+    def _from_wire(self, raw, count, trace=None):
+        if trace is not None:
+            begin = time.monotonic_ns()
+        data = torch.frombuffer(raw if isinstance(raw, bytearray) else bytearray(raw), dtype=torch.uint8)
+        view = data.view(self.dtype).reshape(count, self.width)
+        if trace is not None:
+            viewed = time.monotonic_ns()
+            trace["host"].append(("wire", begin, viewed))
+        pinned = view.pin_memory()
+        if trace is not None:
+            pinned_ns = time.monotonic_ns()
+            trace["host"].append(("pin", viewed, pinned_ns))
+            first = event()
+            first.record()
+        device = pinned.to(self.device, non_blocking=True)
+        if trace is not None:
+            end = event()
+            end.record()
+            trace["device"].append(("h2d", first, end))
+            trace["host"].append(("h2d_submit", pinned_ns, time.monotonic_ns()))
+        return device
 
     def _to_host(self, pair):
         host = torch.empty((2, *pair[0].shape), dtype=self.dtype, pin_memory=True)
@@ -210,38 +227,117 @@ class SegmentWorker(NPUWorker):
 
     @torch.inference_mode()
     def put_input(self, unit: Work, frames):
+        trace = {"host": [], "device": [], "start_ns": time.monotonic_ns()} if self.layout.trace_upload else None
         self._refresh_clock()
         if unit.request in self.inputs:
             raise ValueError("duplicate activation upload")
         with torch.npu.stream(self.upload):
-            if self.rank == 0:
-                pair = tuple(self._from_wire(f, unit.count) for f in frames)
+            if self.layout.overlap_uploads:
+                # MP collective_rpc has already delivered the same frames to each local TP rank.
+                begin = time.monotonic_ns() if trace is not None else None
+                raw = bytearray().join(frames)
+                if trace is not None:
+                    trace["host"].append(("wire", begin, time.monotonic_ns()))
+                both = self._from_wire(raw, 2 * unit.count, trace)
+                pair = both.split(unit.count)
             else:
-                pair = tuple(torch.empty((unit.count, self.width), device=self.device,
-                                         dtype=self.dtype) for _ in range(2))
-            group = get_tp_group()
-            for tensor in pair:
-                group.broadcast(tensor)
+                if self.rank == 0:
+                    pair = tuple(self._from_wire(f, unit.count, trace) for f in frames)
+                else:
+                    begin = time.monotonic_ns() if trace is not None else None
+                    pair = tuple(torch.empty((unit.count, self.width), device=self.device,
+                                             dtype=self.dtype) for _ in range(2))
+                    if trace is not None:
+                        trace["host"].append(("allocate", begin, time.monotonic_ns()))
+                group = get_tp_group()
+                if trace is not None:
+                    begin = time.monotonic_ns()
+                    first = event()
+                    first.record()
+                for tensor in pair:
+                    group.broadcast(tensor)
+                if trace is not None:
+                    end = event()
+                    end.record()
+                    trace["device"].append(("broadcast", first, end))
+                    trace["host"].append(("broadcast_submit", begin, time.monotonic_ns()))
             ready = event()
             ready.record()
         self.inputs[unit.request] = (pair, ready)
+        if trace is not None:
+            trace["issued_ns"] = time.monotonic_ns()
+            self.upload_traces[unit.request] = trace
 
     def put_inputs(self, items):
-        # One TP command retains the per-request allocation, broadcast order and
-        # completion event. A slow entry cannot pin a different request's buffer.
+        # Validate the entire command before publishing any request.
         requests = {unit.request for unit, _ in items}
         if len(requests) != len(items) or not requests.isdisjoint(self.inputs):
             raise ValueError("duplicate activation upload")
-        for unit, frames in items:
-            self.put_input(unit, frames)
+        if self.layout.pack_decode_uploads and self._can_pack_uploads(items):
+            self._put_decode_group(items)
+        else:
+            for unit, frames in items:
+                self.put_input(unit, frames)
+
+    def _can_pack_uploads(self, items):
+        n = len(items)
+        # One remaining view can retain the full slab. Its session's ingress
+        # claim must cover it, including the case where all peers are cancelled.
+        return n > 1 and all(u.phase == "decode" and u.count == 1
+                             and n <= min(u.end, self.layout.entry_upload_limits[u.entry])
+                             for u, _ in items)
+
+    @torch.inference_mode()
+    def _put_decode_group(self, items):
+        trace = {"host": [], "device": [], "start_ns": time.monotonic_ns()} if self.layout.trace_upload else None
+        self._refresh_clock()
+        with torch.npu.stream(self.upload):
+            begin = time.monotonic_ns() if trace is not None else None
+            frames = bytearray().join(f for _, pair in items for f in pair)
+            if trace is not None:
+                trace["host"].append(("wire", begin, time.monotonic_ns()))
+            values = self._from_wire(frames, 2 * len(items), trace).view(len(items), 2, self.width)
+            ready = event()
+            ready.record()
+            for i, (unit, _) in enumerate(items):
+                self.inputs[unit.request] = ((values[i, :1], values[i, 1:]), ready)
+        if trace is not None:
+            trace["issued_ns"] = time.monotonic_ns()
+            for unit, _ in items:
+                self.upload_traces[unit.request] = trace
 
     def input_ready(self, requests):
+        if self.layout.pack_decode_uploads:
+            stamps = {}
+            ready = {}
+            for r in requests:
+                if r in self.inputs:
+                    stamp = self.inputs[r][1]
+                    key = id(stamp)
+                    if key not in stamps:
+                        stamps[key] = self.clock(stamp) if stamp.query() else None
+                    if stamps[key] is not None:
+                        ready[r] = stamps[key]
+            return ready
         return {r: self.clock(self.inputs[r][1]) for r in requests
                 if r in self.inputs and self.inputs[r][1].query()}
+
+    def input_ready_traced(self, requests):
+        reports = {}
+        for request, ready in self.input_ready(requests).items():
+            trace = self.upload_traces[request]
+            reports[request] = {
+                "ready_ns": ready, "start_ns": trace["start_ns"], "issued_ns": trace["issued_ns"],
+                "host": trace["host"],
+                "device": [(kind, self.clock(start), self.clock(end)) for kind, start, end in trace["device"]],
+                "clock_error_ns": self.timer.error_ns,
+            }
+        return reports
 
     def drop_input(self, request):
         # A cancelled transfer may still own device buffers on its upload stream.
         self.inputs.pop(request, None)
+        self.upload_traces.pop(request, None)
         self.generators.pop(request, None)
 
     def _rows(self, units, tables):
@@ -299,6 +395,8 @@ class SegmentWorker(NPUWorker):
             chunks.append(self.carry.pop(action.cycle))
         for unit in action.members[action.inherited:]:
             chunks.append(self.inputs.pop(unit.request))
+            if self.layout.trace_upload:
+                self.upload_traces.pop(unit.request)
         boundary = self.boundary_inputs.pop(action.cycle, None)
         reuse_prefix = boundary is not None and use_workspace
         target = (boundary if reuse_prefix else self.scratch[slot])[:, :action.rows]
