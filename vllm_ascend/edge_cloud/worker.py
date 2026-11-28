@@ -19,7 +19,7 @@ from vllm_ascend.ops.rotary_embedding import set_cos_and_sin
 from vllm_ascend.utils import enable_sp, flashcomm2_enable, set_potential_max_tokens, set_weight_prefetch_method
 from vllm_ascend.worker.worker import NPUWorker
 
-from .device import SegmentAttention, causal_mask
+from .device import DecodeWorkspace, SegmentAttention, causal_mask
 from .model import load_partition, local_stages
 from .pages import BatchRows
 from .protocol import Action, Layout, Work
@@ -45,6 +45,7 @@ class Running:
     mode: str = "eager"
     graph_copies: tuple = ()
     preparation: tuple = ()
+    workspace: DecodeWorkspace | None = None
 
 
 class SegmentWorker(NPUWorker):
@@ -104,6 +105,9 @@ class SegmentWorker(NPUWorker):
             dtype=self.dtype, device=self.device,
         )
         self.free_slots = list(range(layout.inflight))
+        self.decode_free = []
+        if extra["entries"] is None and layout.decode_workspace != "standard":
+            self.decode_free = [DecodeWorkspace(layout, self.device) for _ in range(layout.inflight)]
         self.inputs = {}
         self.carry = {}
         self.running: dict[tuple[int, int], Running] = {}
@@ -244,13 +248,21 @@ class SegmentWorker(NPUWorker):
     def launch(self, action: Action, tables: Tables):
         trace = self.layout.trace_prepare
         begin_ns = time.monotonic_ns() if trace else 0
+        use_workspace = self.layout.decode_workspace != "standard" and all(
+            u.phase == "decode" and u.count == 1 for u in action.members)
+        workspace = self.decode_free.pop() if use_workspace else None
         rows = self._rows(action.members, tables)
         rows_ns = time.monotonic_ns() if trace else 0
         with torch.npu.stream(self.prepare_stream):
             if trace:
                 prepare_start = event()
                 prepare_start.record()
-            batch = self.attn[action.stage].prepare(rows)
+            attention = self.attn[action.stage]
+            if workspace is None:
+                batch = attention.prepare(rows)
+            else:
+                workspace.fill(rows, 0)
+                batch = workspace.batch(attention, action.members)
             prepared = event() if trace else torch.npu.Event()
             prepared.record()
         preparation = (begin_ns, rows_ns, time.monotonic_ns(), prepare_start, prepared) if trace else ()
@@ -287,7 +299,7 @@ class SegmentWorker(NPUWorker):
                 safe = event()
                 safe.record()
         self.running[action.cycle, action.stage] = Running(
-            start, packed, end, safe, host, (batch, chunks, output), slot, mode, graph_copies, preparation
+            start, packed, end, safe, host, (batch, chunks, output), slot, mode, graph_copies, preparation, workspace
         )
 
     def poll(self, keys):
@@ -296,6 +308,8 @@ class SegmentWorker(NPUWorker):
     def retire(self, key):
         item = self.running.pop(key)
         self.free_slots.append(item.slot)
+        if item.workspace is not None:
+            self.decode_free.append(item.workspace)
         start_ns = self.clock(item.start)
         duration = item.start.elapsed_time(item.end)
         end_ns = start_ns + round(duration * 1e6)
