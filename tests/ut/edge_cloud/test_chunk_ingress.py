@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
+import socket
 from collections import deque
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -188,6 +190,23 @@ def test_concurrent_ingress_cannot_launch_again_before_all_ranks_finish_issuing(
     cloud.ingress_progress(sock)
     cloud.dispatch()
     cloud.plan.next_action.assert_called_once()
+
+
+def test_host_launch_wakes_controller_only_after_future_completion():
+    task = Future()
+    rank = SimpleNamespace(forward_task=None, forward_pool=Mock(), launch=Mock())
+    rank.forward_pool.submit.return_value = task
+    rank._wake_controller = lambda done: SegmentWorker._wake_controller(rank, done)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(1)
+        SegmentWorker.set_launch_wakeup(rank, listener.getsockname())
+        try:
+            SegmentWorker.start_launch(rank, object(), ())
+            task.set_result(None)
+            assert listener.recv(8) == b"1" and rank.forward_task.done()
+        finally:
+            rank.launch_wakeup.close()
 
 
 def test_worker_surfaces_background_forward_failure_before_retiring_or_reusing_state():

@@ -3,6 +3,7 @@
 
 """Segment RPCs run in the same persistent vLLM workers on every TP rank."""
 
+import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -144,6 +145,7 @@ class SegmentWorker(NPUWorker):
         self.timer = EventClock(self.compute)
         self.forward_task = None
         self.forward_pool = None
+        self.launch_wakeup = None
         if layout.concurrent_ingress and extra["entries"] is None:
             self.forward_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cloud-forward",
                                                    initializer=torch.npu.set_device, initargs=(self.device,))
@@ -152,12 +154,27 @@ class SegmentWorker(NPUWorker):
         pool = getattr(self, "forward_pool", None)
         if pool is not None:
             pool.shutdown(wait=True)
+        wake = getattr(self, "launch_wakeup", None)
+        if wake is not None:
+            wake.close()
         super().shutdown()
+
+    def set_launch_wakeup(self, address):
+        self.launch_wakeup = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.launch_wakeup.connect(address)
+        self.launch_wakeup.setblocking(False)
+
+    def _wake_controller(self, _future):
+        try:
+            self.launch_wakeup.send(b"1")
+        except BlockingIOError:
+            pass  # The controller also rechecks periodically.
 
     def start_launch(self, action, tables, next_tables=()):
         if self.forward_task is not None:
             raise RuntimeError("previous host launch still outstanding")
         self.forward_task = self.forward_pool.submit(self.launch, action, tables, next_tables)
+        self.forward_task.add_done_callback(self._wake_controller)
 
     def clock(self, stamp) -> int:
         return self.timer.time_ns(stamp)

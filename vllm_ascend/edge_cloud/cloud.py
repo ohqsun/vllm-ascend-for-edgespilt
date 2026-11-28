@@ -4,6 +4,7 @@
 """Single owner of ingress queues, session reservations and the TP command order."""
 
 import math
+import socket
 import time
 from dataclasses import dataclass, field
 
@@ -357,14 +358,35 @@ class Cloud:
         ctx = zmq.Context()
         sock = ctx.socket(zmq.ROUTER)
         sock.bind(endpoint)
+        wake = None
         try:
+            if self.layout.concurrent_ingress:
+                # A datagram only wakes the owner; actual progress is always
+                # verified through ordered TP RPC. Data packets also wake poll.
+                wake = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                wake.bind(("127.0.0.1", 0))
+                wake.setblocking(False)
+                waiter = zmq.Poller()
+                waiter.register(sock, zmq.POLLIN)
+                waiter.register(wake.fileno(), zmq.POLLIN)
+                self.engine.rpc("set_launch_wakeup", wake.getsockname())
             while True:
                 busy = bool(self.inflight or self.uploads or self.plan.queued or self.plan.chain)
                 trace = self.layout.trace_prepare
                 if trace:
                     loop_ns = time.monotonic_ns()
                 late = None
-                readable = sock.poll(0 if busy else min(1000, max(1, int(1000 * self.lease_seconds))))
+                if wake is not None and self.awaiting_launch:
+                    events = dict(waiter.poll(10))
+                    if wake.fileno() in events:
+                        while True:
+                            try:
+                                wake.recv(64)
+                            except BlockingIOError:
+                                break
+                    readable = events.get(sock, 0) & zmq.POLLIN
+                else:
+                    readable = sock.poll(0 if busy else min(1000, max(1, int(1000 * self.lease_seconds))))
                 poll_end = time.monotonic_ns() if self.layout.trace_upload else None
                 if readable:
                     late = self.receive_available(sock)
@@ -395,5 +417,7 @@ class Cloud:
                 if late:
                     self.submit_deferred(late)
         finally:
+            if wake is not None:
+                wake.close()
             sock.close(linger=0)
             ctx.term()
