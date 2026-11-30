@@ -215,7 +215,8 @@ def test_concurrent_ingress_cannot_launch_again_before_all_ranks_finish_issuing(
 
 def test_host_launch_wakes_controller_only_after_future_completion():
     task = Future()
-    rank = SimpleNamespace(forward_task=None, forward_pool=Mock(), launch=Mock())
+    rank = SimpleNamespace(forward_task=None, forward_pool=Mock(), launch=Mock(),
+                           layout=SimpleNamespace(compact_continuations=False))
     rank.forward_pool.submit.return_value = task
     rank._wake_controller = lambda done: SegmentWorker._wake_controller(rank, done)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
@@ -245,6 +246,39 @@ def test_worker_surfaces_background_forward_failure_before_retiring_or_reusing_s
         SegmentWorker.ingress_progress(worker, ["incoming"], [], [(1, 0)])
     worker.put_inputs.assert_called_once_with(["incoming"])
     worker.retire.assert_not_called()
+
+
+def test_compact_continuation_uses_prepared_prefix_with_late_prefill_addition():
+    prefix = Work("a", 1, 0, 1, 1, "decode", True)
+    incoming = Work("b", 0, 1, 0, 2, "prefill", True)
+    worker = SimpleNamespace(next_descriptor=(6, 1, (prefix,), ((9,),)), start_launch=Mock())
+    SegmentWorker.start_continuation(worker, 6, 1, 1, (incoming,), ((11, 12),))
+    worker.start_launch.assert_called_once_with(Action(6, 1, (prefix, incoming), 1), ((9,), (11, 12)), ())
+    for cycle, stage, count in ((5, 1, 1), (6, 2, 1), (6, 1, 2)):
+        with pytest.raises(RuntimeError, match="invalid prepared continuation"):
+            SegmentWorker.start_continuation(worker, cycle, stage, count, (), ())
+
+
+def test_compact_issue_uses_only_appended_rows_and_surfaces_launch_failure():
+    layout = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True, pack_decode_uploads=True,
+                    fuse_upload_progress=True, concurrent_ingress=True, decode_workspace="ahead",
+                    compact_continuations=True)
+    cloud, rpc, sock = setup_cloud(2, layout)
+    old = Work("a", 1, 0, 1, 1, "decode", True)
+    new = Work("b", 0, 1, 0, 1, "prefill", True)
+    cloud.plan.next_action = Mock(side_effect=(Action(3, 0, (old,), 0), Action(3, 1, (old, new), 1)))
+    cloud.ledger.table = Mock(side_effect=((1,), (3,), (7,)))
+    cloud.engine.submit = Mock(return_value=Mock())
+    cloud.dispatch()
+    cloud.engine.submit.assert_called_with("start_launch", Action(3, 0, (old,), 0), ((1,),), ((3,),))
+    rpc.return_value = [([], {}, True)]
+    cloud.ingress_progress(sock)
+    cloud.dispatch()
+    cloud.engine.submit.assert_called_with("start_continuation", 3, 1, 1, (new,), ((7,),), ())
+    assert cloud.ledger.table.call_count == 3 and cloud.next_prefix is None
+    cloud.start_receipt.result.side_effect = RuntimeError("rank launch failed")
+    with pytest.raises(RuntimeError, match="rank launch failed"):
+        cloud.ingress_progress(sock)
 
 
 def test_joint_ready_rechecks_a_missing_rank_at_the_freeze_boundary():

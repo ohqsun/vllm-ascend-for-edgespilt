@@ -36,8 +36,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     concurrent_ingress: bool = False
     decode_workspace: Literal["standard", "reuse", "ahead", "direct"] = "standard"
     dispatch_before_egress: bool = False
+    compact_continuations: bool = False
 
     def __post_init__(self):
+        if self.compact_continuations and (not self.concurrent_ingress or self.decode_workspace != "ahead"):
+            raise ValueError("compact continuations require concurrent ingress and the ahead workspace")
         if self.concurrent_ingress and not self.fuse_upload_progress:
             raise ValueError("concurrent worker intake requires fused progress")
         if self.overlap_b_only and (not self.pack_decode_uploads or self.fuse_upload_progress):

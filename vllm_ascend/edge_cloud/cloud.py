@@ -48,6 +48,8 @@ class Cloud:
         self.pending_ingress = []
         self.pending_results = []
         self.awaiting_launch = False
+        self.next_prefix = None
+        self.start_receipt = None
         self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
         self.cancelled: set[str] = set()
@@ -259,7 +261,11 @@ class Cloud:
         if action is None:
             return
         frozen = time.monotonic_ns()
-        tables = tuple(self.ledger.table(u, action.stage) for u in action.members)
+        prefix = self.next_prefix
+        if prefix is not None and prefix[:2] != (action.cycle, action.stage):
+            raise RuntimeError("prepared continuation does not match the next cloud action")
+        inherited = action.inherited if prefix is not None else 0
+        tables = tuple(self.ledger.table(u, action.stage) for u in action.members[inherited:])
         ahead = ()
         if (self.layout.decode_workspace in ("ahead", "direct") and action.stage < self.layout.b
                 and all(u.phase == "decode" and u.count == 1 for u in action.members)):
@@ -268,7 +274,16 @@ class Cloud:
         # With packed uploads, preserve the normal post-launch socket drain: an
         # earlier freeze can strand newly arriving deep members for a whole chain.
         async_launch = self.layout.overlap_uploads and not self.layout.pack_decode_uploads
-        if self.layout.concurrent_ingress:
+        if self.layout.compact_continuations:
+            if prefix is None:
+                self.start_receipt = self.engine.submit("start_launch", action, tables, ahead)
+            else:
+                self.start_receipt = self.engine.submit(
+                    "start_continuation", action.cycle, action.stage, inherited,
+                    action.members[inherited:], tables, ahead)
+            self.next_prefix = (action.cycle, action.stage + 1, sum(map(len, ahead))) if ahead else None
+            self.awaiting_launch = True
+        elif self.layout.concurrent_ingress:
             self.engine.rpc("start_launch", action, tables, ahead)
             self.awaiting_launch = True
         elif async_launch:
@@ -283,7 +298,8 @@ class Cloud:
         self.observe("plan", action=action, prep_ns=prep_ns, freeze_ns=frozen,
                      v_ns=submitted, pick_ns=frozen, launch_return_ns=returned,
                      asynchronous=async_launch, concurrent_ingress=self.layout.concurrent_ingress,
-                     kv_pages=sum(len(t) for t in tables), **self.plan.last_decision)
+                     kv_pages=sum(map(len, tables)) + (prefix[2] if prefix is not None else 0),
+                     **self.plan.last_decision)
 
     def retire(self, sock):
         if not self.inflight:
@@ -302,6 +318,11 @@ class Cloud:
     def ingress_progress(self, sock):
         if not self.inflight and not self.uploads:
             return None
+        if self.start_receipt is not None:
+            # Ordered executor submission has already allowed the socket owner
+            # to drain B replies. Surface launch errors before consuming progress.
+            self.start_receipt.result()
+            self.start_receipt = None
         items = tuple(self.pending_ingress)
         self.pending_ingress.clear()
         started = time.monotonic_ns()

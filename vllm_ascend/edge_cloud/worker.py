@@ -145,6 +145,7 @@ class SegmentWorker(NPUWorker):
         torch.npu.synchronize(self.device)
         self.timer = EventClock(self.compute)
         self.forward_task = None
+        self.next_descriptor = None
         self.forward_pool = None
         self.launch_wakeup = None
         if layout.concurrent_ingress and extra["entries"] is None:
@@ -189,6 +190,19 @@ class SegmentWorker(NPUWorker):
             raise RuntimeError("previous host launch still outstanding")
         self.forward_task = self.forward_pool.submit(self.launch, action, tables, next_tables)
         self.forward_task.add_done_callback(self._wake_controller)
+        if self.layout.compact_continuations:
+            self.next_descriptor = ((action.cycle, action.stage + 1, action.members, next_tables)
+                                    if next_tables else None)
+
+    def start_continuation(self, cycle, stage, inherited, additions, tables, next_tables=()):
+        prefix = self.next_descriptor
+        if (prefix is None or prefix[:2] != (cycle, stage) or len(prefix[2]) != inherited
+                or len(prefix[3]) != inherited or len(additions) != len(tables)):
+            raise RuntimeError("invalid prepared continuation")
+        # The scheduler froze additions at the usual FCFS boundary. Each rank
+        # has already received the byte-identical inherited members and pages.
+        action = Action(cycle, stage, prefix[2] + additions, inherited)
+        self.start_launch(action, prefix[3] + tables, next_tables)
 
     def clock(self, stamp) -> int:
         return self.timer.time_ns(stamp)
