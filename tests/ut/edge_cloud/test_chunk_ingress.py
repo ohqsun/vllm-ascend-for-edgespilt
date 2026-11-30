@@ -269,12 +269,14 @@ def test_compact_issue_uses_only_appended_rows_and_surfaces_launch_failure():
     cloud.plan.next_action = Mock(side_effect=(Action(3, 0, (old,), 0), Action(3, 1, (old, new), 1)))
     cloud.ledger.table = Mock(side_effect=((1,), (3,), (7,)))
     cloud.engine.submit = Mock(return_value=Mock())
+    cloud.observe = Mock()
     cloud.dispatch()
     cloud.engine.submit.assert_called_with("start_launch", Action(3, 0, (old,), 0), ((1,),), ((3,),))
     rpc.return_value = [([], {}, True)]
     cloud.ingress_progress(sock)
     cloud.dispatch()
     cloud.engine.submit.assert_called_with("start_continuation", 3, 1, 1, (new,), ((7,),), ())
+    assert cloud.observe.call_args.kwargs["asynchronous"] is True
     assert cloud.ledger.table.call_count == 3 and cloud.next_prefix is None
     cloud.start_receipt.result.side_effect = RuntimeError("rank launch failed")
     with pytest.raises(RuntimeError, match="rank launch failed"):

@@ -283,6 +283,7 @@ class Cloud:
                     action.members[inherited:], tables, ahead)
             self.next_prefix = (action.cycle, action.stage + 1, sum(map(len, ahead))) if ahead else None
             self.awaiting_launch = True
+            async_launch = True
         elif self.layout.concurrent_ingress:
             self.engine.rpc("start_launch", action, tables, ahead)
             self.awaiting_launch = True
