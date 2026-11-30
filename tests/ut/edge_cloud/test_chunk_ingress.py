@@ -281,6 +281,26 @@ def test_compact_issue_uses_only_appended_rows_and_surfaces_launch_failure():
         cloud.ingress_progress(sock)
 
 
+def test_pending_reply_overlaps_ordered_single_thread_rank_launch():
+    layout = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True, pack_decode_uploads=True,
+                    fuse_upload_progress=True, dispatch_before_egress=True)
+    cloud, rpc, sock = setup_cloud(2, layout)
+    work = Work("b", 0, 0, 0, 1, "prefill", True)
+    cloud.ledger.begin(work)
+    cloud.plan.offer(work, 11)
+    reply = Work("a", 0, 1, 0, 1, "prefill", True)
+    cloud.pending_results.append((cloud.sessions["a"], reply, (b"ab", b"cd")))
+    issued = Mock()
+    cloud.engine.submit = Mock(return_value=issued)
+    cloud.dispatch_and_send(sock)
+    assert cloud.engine.submit.call_args.args[0] == "launch"
+    assert unpack(sock.sent[-1][1:])[0].work == reply
+    issued.result.assert_not_called()
+    rpc.return_value = [([], {})]
+    cloud.ingress_progress(sock)
+    issued.result.assert_called_once_with()
+
+
 def test_joint_ready_rechecks_a_missing_rank_at_the_freeze_boundary():
     cfg = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True,
                  pack_decode_uploads=True, fuse_upload_progress=True)

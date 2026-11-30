@@ -286,6 +286,12 @@ class Cloud:
         elif self.layout.concurrent_ingress:
             self.engine.rpc("start_launch", action, tables, ahead)
             self.awaiting_launch = True
+        elif self.pending_results and self.layout.fuse_upload_progress:
+            # Rank-local command execution stays single-threaded. Only the
+            # socket owner overlaps sending the previous B with this launch.
+            args = (action, tables, ahead) if ahead else (action, tables)
+            self.start_receipt = self.engine.submit("launch", *args)
+            async_launch = True
         elif async_launch:
             args = (action, tables, ahead) if ahead else (action, tables)
             self.launch_futures[action.cycle, action.stage] = self.engine.submit("launch", *args)
