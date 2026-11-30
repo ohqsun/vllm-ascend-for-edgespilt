@@ -283,6 +283,49 @@ def test_compact_issue_uses_only_appended_rows_and_surfaces_launch_failure():
         cloud.ingress_progress(sock)
 
 
+@pytest.mark.parametrize("blocked_by", [None, "launch", "slots", "upload", "mixed", "empty"])
+def test_early_a2_uses_the_released_slot_without_delaying_the_previous_reply(blocked_by):
+    layout = Layout((2, 4, 8), (4, 8, 16), (3, 6, 8), overlap_uploads=True, pack_decode_uploads=True,
+                    fuse_upload_progress=True, concurrent_ingress=True, decode_workspace="ahead",
+                    compact_continuations=True, early_a2=True)
+    cloud, rpc, sock = setup_cloud(2, layout)
+    cloud.open(b"p", Message("open", "d", entry=1, model_key="weights", length=4))
+    cloud.admit(sock)
+    old = Work("a", 0, 0, 0, 1, "decode", True)
+    new = Work("d", 0, 1, 0, 1, "prefill" if blocked_by == "mixed" else "decode", True)
+    reply = Work("b", 0, 0, 0, 1, "decode", True)
+    for u in (old, new, reply):
+        cloud.ledger.begin(u)
+    cloud.plan.offer(old, 5)
+    if blocked_by != "empty":
+        cloud.plan.offer(new, 6)
+    cloud.engine.submit = Mock(return_value=Mock())
+    cloud.dispatch()
+    cloud.engine.submit.reset_mock()
+    cloud.inflight[-1, 2] = Action(-1, 2, (reply,), 0)
+    if blocked_by == "slots":
+        cloud.inflight[-1, 1] = Action(-1, 1, (), 0)
+    pending_entry = 1 if blocked_by == "upload" else 2
+    cloud.uploads["pending"] = Work("pending", 0, pending_entry, 0, 1, "decode", True)
+    report = dict(s_ns=1, e_ns=9, f_ns=9, frames=(b"ab", b"cd"))
+    rpc.return_value = [([((-1, 2), report)], {}, blocked_by != "launch")]
+    order = []
+    cloud.engine.submit.side_effect = lambda *args: order.append("submit") or Mock()
+    previous_send = cloud.send_result
+
+    def send(*args):
+        order.append("send")
+        previous_send(*args)
+
+    cloud.send_result = send
+    cloud.ingress_progress(sock)
+    assert order == (["submit", "send"] if blocked_by is None else ["send"])
+    assert not cloud.pending_results and unpack(sock.sent[-1][1:])[0].work == reply
+    if blocked_by is None:
+        assert cloud.inflight[0, 1] == Action(0, 1, (old, new), 1)
+        assert list(cloud.uploads) == ["pending"]
+
+
 def test_pending_reply_overlaps_ordered_single_thread_rank_launch():
     layout = Layout((1, 3), (4, 8), (3, 6), overlap_uploads=True, pack_decode_uploads=True,
                     fuse_upload_progress=True, dispatch_before_egress=True)

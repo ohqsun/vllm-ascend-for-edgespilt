@@ -37,8 +37,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     decode_workspace: Literal["standard", "reuse", "ahead", "direct"] = "standard"
     dispatch_before_egress: bool = False
     compact_continuations: bool = False
+    early_a2: bool = False
 
     def __post_init__(self):
+        if self.early_a2 and (not self.compact_continuations or len(self.cuts) < 3):
+            raise ValueError("early A2 requires compact continuations and a distinct second A stage")
         if self.compact_continuations and (not self.concurrent_ingress or self.decode_workspace != "ahead"):
             raise ValueError("compact continuations require concurrent ingress and the ahead workspace")
         if self.concurrent_ingress and not self.fuse_upload_progress:

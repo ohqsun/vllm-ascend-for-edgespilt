@@ -253,7 +253,7 @@ class Cloud:
             future.result()
         self.upload_futures.clear()
 
-    def dispatch(self):
+    def dispatch(self, *, early_a2=False):
         if self.awaiting_launch or len(self.inflight) >= self.layout.inflight:
             return
         prep_ns = time.monotonic_ns()
@@ -306,7 +306,7 @@ class Cloud:
                      v_ns=submitted, pick_ns=frozen, launch_return_ns=returned,
                      asynchronous=async_launch, concurrent_ingress=self.layout.concurrent_ingress,
                      kv_pages=sum(map(len, tables)) + (prefix[2] if prefix is not None else 0),
-                     **self.plan.last_decision)
+                     **({"early_a2": True} if early_a2 else {}), **self.plan.last_decision)
 
     def retire(self, sock):
         if not self.inflight:
@@ -355,7 +355,25 @@ class Cloud:
             if len(parts) == len(ranks):
                 del self.partial_reports[key]
                 self.complete(sock, key, [parts[i] for i in range(len(ranks))])
+        if self.layout.early_a2:
+            launched = self.try_early_a2()
+            if launched or not self.layout.dispatch_before_egress:
+                self.send_pending_results(sock)
         return [report[1] for report in ranks]
+
+    def try_early_a2(self):
+        # Only a pure decode A1 publishes the continuation descriptor. A2 can
+        # now occupy the released slot while the owner sends B and receives
+        # deeper entries. The regular progress path handles partial snapshots.
+        if (self.next_prefix is None or self.next_prefix[:2] != (self.plan.cycle, 1)
+                or self.awaiting_launch or len(self.inflight) >= self.layout.inflight):
+            return False
+        queue = self.plan.queues[1]
+        if (not queue or any(unit.phase != "decode" for _, _, unit in queue)
+                or any(unit.entry == 1 for unit in self.uploads.values())):
+            return False
+        self.dispatch(early_a2=True)
+        return True
 
     def complete(self, sock, key, reports):
         action = self.inflight.pop(key)
@@ -378,7 +396,7 @@ class Cloud:
             self.history_ready[r] = end
             if r in self.cancelled:
                 self.release(r)
-            elif self.layout.dispatch_before_egress:
+            elif self.layout.dispatch_before_egress or self.layout.early_a2:
                 # The immutable frame views own their host bytes after the rank
                 # scratch slot is released. Capture the admission to handle a
                 # close and reopen of the same request ID during this pass.
@@ -392,6 +410,9 @@ class Cloud:
 
     def dispatch_and_send(self, sock):
         self.dispatch()
+        self.send_pending_results(sock)
+
+    def send_pending_results(self, sock):
         # Drain on every pass, even if capacity or the launch gate kept dispatch
         # from issuing an action. Only the owner thread touches the ROUTER.
         for session, unit, frames in self.pending_results:
