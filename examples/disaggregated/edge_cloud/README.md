@@ -63,6 +63,7 @@ vllm-ascend-edge-cloud replay --backend fixed-ab --trace "$TRACE" \
 | `decode_workspace: "direct"` | 在提前准备基础上，将纯 decode A1 末层输出写入 A2 的连续前缀，A2 纯 decode 追加本入口成员 |
 | `dispatch_before_egress: true` | B 完成时更新 KV 进度并保留返回帧。本次循环先尝试发射下一段，再由原 ROUTER 线程发送结果。当前没有可发射的段时也会立即排空。在使用合并进度 RPC 且 rank 单线程发射时，有待发结果才将下一段异步提交到原有 FIFO 命令队列。 |
 | `compact_continuations: true` | 配合 `concurrent_ingress: true` 和 `decode_workspace: "ahead"` 使用。生产段发射时把继承成员及下一段页表保存在各 rank，消费段在边界按 FCFS 冻结后只补发新增成员和当前段新增页表。下一段预填所需的页表随本次命令发送。 |
+| `early_a2: true` | 配合 `compact_continuations: true`，在至少两个 A 段的布局中启用。合并进度 RPC 确认所有 rank 的主机发射完成且有空槽时，若第二入口已有 decode 排队且其上传均已登记，立即通过原调度器提交 A2。云控制器随后排空 B 回包并继续收包。其余边界沿用正常调度。提前提交的动作在 plan 中带有 `early_a2: true`。 |
 | `defer_unrelated_uploads: true` | 活跃链先上传当前入口的消息，再于本次调度后提交其余入口消息。收包聚合上限大于 1 时生效 |
 
 混合批与 prefill 使用通用准备路径。运行直写实验需使用 dense Qwen3、eager，并在当前 Ascend 镜像内构建与 torch/CANN 匹配的算子。运行以下命令时以 Ascend 仓库根目录为工作目录。
