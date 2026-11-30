@@ -35,6 +35,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     overlap_b_only: bool = False
     concurrent_ingress: bool = False
     decode_workspace: Literal["standard", "reuse", "ahead", "direct"] = "standard"
+    dispatch_before_egress: bool = False
 
     def __post_init__(self):
         if self.concurrent_ingress and not self.fuse_upload_progress:

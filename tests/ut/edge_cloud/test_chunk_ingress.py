@@ -10,8 +10,8 @@ import torch
 import zmq
 
 from vllm_ascend.edge_cloud.cloud import Cloud
-from vllm_ascend.edge_cloud.protocol import Layout, Message, Work
-from vllm_ascend.edge_cloud.transport import pack
+from vllm_ascend.edge_cloud.protocol import Action, Layout, Message, Work
+from vllm_ascend.edge_cloud.transport import pack, unpack
 from vllm_ascend.edge_cloud.worker import SegmentWorker
 
 
@@ -47,6 +47,27 @@ def setup_cloud(limit, layout=None):
 def upload(name):
     unit = Work(name, 0, 0, 0, 1, "prefill", True)
     return [b"p", *pack(Message("work", name, work=unit), (bytes(2), bytes(2)))]
+
+
+def test_dispatch_before_egress_keeps_rows_owned_and_checks_session_identity():
+    cloud, _, sock = setup_cloud(2, Layout((1, 3), (4, 8), (3, 6), dispatch_before_egress=True))
+    units = tuple(Work(r, 0, 0, 0, n, "prefill", True) for r, n in (("a", 2), ("b", 1)))
+    for unit in units:
+        cloud.ledger.begin(unit)
+    cloud.inflight[9, 1] = Action(9, 1, units, 2)
+    sock.sent.clear()
+    cloud.complete(sock, (9, 1), [dict(s_ns=11, e_ns=22, f_ns=23, frames=(b"123456", b"abcdef"))])
+    assert not sock.sent and cloud.history_ready["b"] == 22
+    cloud.receive(sock, b"p", Message("cancel", "a"), ())
+    cloud.open(b"new", Message("open", "a", model_key="weights", length=4))
+    cloud.admit(sock)
+    sock.sent.clear()
+    cloud.dispatch = Mock(side_effect=lambda: sock.sent.append("dispatch"))
+    cloud.dispatch_and_send(sock)
+    assert len(sock.sent) == 2 and sock.sent[0] == "dispatch" and sock.sent[1][0] == b"p"
+    message, frames = unpack(sock.sent[1][1:])
+    assert message.work == units[1] and list(map(bytes, frames)) == [b"56", b"ef"]
+    assert not cloud.pending_results
 
 
 def test_admission_and_upload_use_the_per_request_limit():

@@ -46,6 +46,7 @@ class Cloud:
         self.upload_futures = []
         self.launch_futures = {}
         self.pending_ingress = []
+        self.pending_results = []
         self.awaiting_launch = False
         self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
@@ -349,10 +350,26 @@ class Cloud:
             self.history_ready[r] = end
             if r in self.cancelled:
                 self.release(r)
+            elif self.layout.dispatch_before_egress:
+                # The immutable frame views own their host bytes after the rank
+                # scratch slot is released. Capture the admission to handle a
+                # close and reopen of the same request ID during this pass.
+                self.pending_results.append((self.sessions[r], unit, pair))
             else:
-                sock.send_multipart([self.sessions[r].peer,
-                                     *pack(Message("result", r, work=unit), pair)])
-                self.observe("egress", unit=unit, sent_ns=time.monotonic_ns())
+                self.send_result(sock, self.sessions[r], unit, pair)
+
+    def send_result(self, sock, session, unit, frames):
+        sock.send_multipart([session.peer, *pack(Message("result", unit.request, work=unit), frames)])
+        self.observe("egress", unit=unit, sent_ns=time.monotonic_ns())
+
+    def dispatch_and_send(self, sock):
+        self.dispatch()
+        # Drain on every pass, even if capacity or the launch gate kept dispatch
+        # from issuing an action. Only the owner thread touches the ROUTER.
+        for session, unit, frames in self.pending_results:
+            if self.sessions.get(unit.request) is session:
+                self.send_result(sock, session, unit, frames)
+        self.pending_results.clear()
 
     def serve(self, endpoint):
         ctx = zmq.Context()
@@ -423,7 +440,10 @@ class Cloud:
                 if trace and busy:
                     self.observe("control_pass", start_ns=loop_ns, poll_end_ns=poll_end, received_ns=received_ns,
                                  retired_ns=retired_ns, admitted_ns=admitted_ns, ready_ns=time.monotonic_ns())
-                self.dispatch()
+                if self.layout.dispatch_before_egress:
+                    self.dispatch_and_send(sock)
+                else:
+                    self.dispatch()
                 if late:
                     self.submit_deferred(late)
         finally:
