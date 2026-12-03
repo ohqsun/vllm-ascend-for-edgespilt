@@ -44,11 +44,12 @@ class SegmentExecutor:
         self.layout = layout
         self.tp = tp
         self.graph_keys = set()
+        self.cycle_capture_seconds = None
         if entries is None and layout.frozen_cycle_graph:
             try:
                 started = time.monotonic()
                 self.engine.collective_rpc("capture_cycles", timeout=300)
-                logging.getLogger(__name__).info("Frozen cycle graph capture completed in %.3f s", time.monotonic() - started)
+                self.cycle_capture_seconds = time.monotonic() - started
             except BaseException:
                 self.close()
                 raise

@@ -87,6 +87,7 @@ def main(argv=None):
                     max_model_len=layout.max_model_len, dtype=str(engine.config.model_config.dtype),
                     tp=engine.tp, layout=layout, memory_fraction=args.memory,
                     key=key, graph_keys=sorted(engine.graph_keys),
+                    cycle_capture_seconds=engine.cycle_capture_seconds,
                     kv_full_context_capacity=(layout.blocks - 1) // layout.pages_per_full_context,
                     kv_cache_bytes_by_rank=engine.rpc("kv_cache_bytes") if args.events else None,
                     **({"ingress_batch": args.ingress_batch} if args.role == "cloud" else
