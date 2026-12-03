@@ -11,6 +11,8 @@ def pytest_addoption(parser):
         "--edge-cloud-devices",
         help="Card ordinals accepted by ASCEND_RT_VISIBLE_DEVICES in this environment, edge first",
     )
+    group.addoption("--edge-cloud-native-mode", choices=("eager", "graph"), default="eager",
+                    help="Use eager or FULL_DECODE_ONLY for the native comparison")
     group.addoption("--edge-cloud-tp", type=int, help="Run eager, graph and native tests on this cloud TP group")
     group.addoption("--edge-cloud-dtype", choices=("bfloat16", "float16"), default="bfloat16",
                     help="Serving precision for both the split path and native baseline")

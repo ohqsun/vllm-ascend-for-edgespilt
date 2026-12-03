@@ -116,6 +116,7 @@ async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
 
 
 def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, edge_cloud_dtype, tp):
+    native_mode = pytestconfig.getoption("--edge-cloud-native-mode")
     case = pytestconfig.getoption("--edge-cloud-chunk-case")
     timeline = bool(case) or pytestconfig.getoption("--edge-cloud-128-timeline")
     if not (timeline or pytestconfig.getoption("--edge-cloud-network-experiment")):
@@ -188,7 +189,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
                                     "kv_resident_sessions": resident_sessions, "delays_ms": [delay] if case else [0, delay],
                                     "repeats": repeats if case or not timeline else 1,
                                     "warmup_round": "warmup" if timeline else 0,
-                                    "condition": case, "client_cuts": client_cuts, "prefill_chunk": cap, "ingress_batch": ingress,
+                                    "native_mode": native_mode, "condition": case, "client_cuts": client_cuts, "prefill_chunk": cap, "ingress_batch": ingress,
                                     "edge_prefix_batch": prefix_batch, "edge_tail_batch": tail_batch,
                                     "input_tokens_per_request": 128 if timeline else None,
                                     "output_tokens_per_request": output_tokens,
@@ -217,6 +218,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
         cloud_options = ["--ingress-batch", str(ingress)] if ingress > 1 else []
         edge_options = ["--prefill-chunk", str(cap)] if cap else []
         edge_options.extend(("--edge-prefix-batch", str(prefix_batch), "--edge-tail-batch", str(tail_batch)))
+        launched = time.monotonic()
         with ExitStack() as stack:
             services = [
                 stack.enter_context(service([*cloud_cli, "cloud", *common, "--layout", str(layout_path),
@@ -228,6 +230,7 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
                                             cards[:1], tmp_path, "edge")),
             ]
             wait_until(lambda: all(f.exists() and f.stat().st_size for f in (events, edge_events)), services)
+            save(tmp_path / "fixed-ab-startup.json", {"service_ready_s": time.monotonic() - launched})
             asyncio.run(measure("fixed-ab", cloud_port, link_port, edge, [events], tmp_path,
                                 traces, expected, tokenizer, delay, repeats, timeline, output_tokens, schedule))
 
@@ -237,8 +240,13 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
            "--host", "127.0.0.1", "--max-model-len", str(layout["max_model_len"]),
            "--max-num-batched-tokens", str(layout["tokens"][-1]), "--max-num-seqs", str(layout["sequences"][-1]),
            "--dtype", edge_cloud_dtype, "--tensor-parallel-size", str(tp), "--gpu-memory-utilization", "0.9",
-           "--enforce-eager", "--no-enable-prefix-caching", "--worker-cls", "vllm_ascend.edge_cloud.native.TimedWorker",
+           "--no-enable-prefix-caching", "--worker-cls", "vllm_ascend.edge_cloud.native.TimedWorker",
            "--additional-config", json.dumps({"edge_cloud_native_events": str(ranks)})]
+
+    if native_mode == "graph":
+        cmd.extend(["--compilation-config", json.dumps({"cudagraph_mode": "FULL_DECODE_ONLY"})])
+    else:
+        cmd.append("--enforce-eager")
 
     def healthy():
         try:
@@ -248,8 +256,10 @@ def test_balanced_four_edge_network(tmp_path, pytestconfig, edge_cloud_target, e
             return False
 
     if case in (None, "native"):
+        launched = time.monotonic()
         with service(cmd, cloud_cards, tmp_path, "native") as server:
             wait_until(healthy, [server])
+            save(tmp_path / "native-startup.json", {"service_ready_s": time.monotonic() - launched})
             asyncio.run(measure("native", native_port, link_port, edge, native_events, tmp_path,
                                 traces, expected, tokenizer, delay, repeats, timeline, output_tokens, schedule))
     if case:
