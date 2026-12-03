@@ -212,6 +212,7 @@ class AscendMetadata:
     reshape_cache_event: torch.npu.Event = None
 
     kvcomp_metadata: KVCompMetaData | None = None
+    cycle_kv_mask: torch.Tensor | None = None
 
 
 class AscendAttentionMetadataBuilder(AttentionMetadataBuilder[AscendMetadata]):
@@ -1257,6 +1258,16 @@ class AscendAttentionBackendImpl(AttentionImpl):
         key, value, block_size, block_table, actual_seq_lengths_kv = self._get_fia_params(
             key, value, attn_metadata, kv_cache
         )
+        if attn_metadata.cycle_kv_mask is not None:
+            mask = attn_metadata.cycle_kv_mask
+            result, _ = torch_npu.npu_fused_infer_attention_score(
+                query.unsqueeze(2), key, value, num_heads=self.num_heads,
+                num_key_value_heads=self.num_kv_heads, input_layout="BNSD",
+                block_table=block_table, block_size=block_size, scale=self.scale,
+                actual_seq_lengths_kv=[mask.shape[-1]] * query.shape[0], atten_mask=mask,
+            )
+            output.copy_(result.squeeze(2))
+            return output
         if self.enable_hamming_sparse and attn_metadata.attn_state != AscendAttentionState.DecodeOnly:
             reshape_and_cache_kvcomp(attn_metadata.kvcomp_metadata, self.layerIndex, passed_key)
         elif self.enable_hamming_sparse:

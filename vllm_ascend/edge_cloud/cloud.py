@@ -6,6 +6,7 @@
 import math
 import socket
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 import msgspec
@@ -49,6 +50,7 @@ class Cloud:
         self.pending_results = []
         self.awaiting_launch = False
         self.next_prefix = None
+        self.frozen = deque()
         self.start_receipt = None
         self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
@@ -257,10 +259,34 @@ class Cloud:
         if self.awaiting_launch or len(self.inflight) >= self.layout.inflight:
             return
         prep_ns = time.monotonic_ns()
-        action = self.plan.next_action()
-        if action is None:
-            return
-        frozen = time.monotonic_ns()
+        if self.layout.frozen_cycle_graph:
+            if not self.frozen:
+                if self.inflight:
+                    return
+                plan = self.plan.freeze_cycle()
+                if not plan:
+                    return
+                frozen = time.monotonic_ns()
+                if all(u.phase == "decode" for u in plan[-1][0].members):
+                    commands = [(a, tuple(self.ledger.table(u, a.stage) for u in a.members))
+                                for a, _ in plan]
+                    submitted = time.monotonic_ns()
+                    self.engine.rpc("launch_cycle", commands)
+                    returned = time.monotonic_ns()
+                    for (a, tables), (_, decision) in zip(commands, plan, strict=True):
+                        self.inflight[a.cycle, a.stage] = a
+                        self.observe("plan", action=a, prep_ns=prep_ns, freeze_ns=frozen,
+                                     pick_ns=frozen, v_ns=submitted, launch_return_ns=returned,
+                                     cycle_graph=True, kv_pages=sum(map(len, tables)), **decision)
+                    return
+                self.frozen.extend((a, d, prep_ns, frozen) for a, d in plan)
+            action, decision, prep_ns, frozen = self.frozen.popleft()
+        else:
+            action = self.plan.next_action()
+            if action is None:
+                return
+            frozen = time.monotonic_ns()
+            decision = self.plan.last_decision
         prefix = self.next_prefix
         if prefix is not None and prefix[:2] != (action.cycle, action.stage):
             raise RuntimeError("prepared continuation does not match the next cloud action")
@@ -306,7 +332,7 @@ class Cloud:
                      v_ns=submitted, pick_ns=frozen, launch_return_ns=returned,
                      asynchronous=async_launch, concurrent_ingress=self.layout.concurrent_ingress,
                      kv_pages=sum(map(len, tables)) + (prefix[2] if prefix is not None else 0),
-                     **({"early_a2": True} if early_a2 else {}), **self.plan.last_decision)
+                     **({"early_a2": True} if early_a2 else {}), **decision)
 
     def retire(self, sock):
         if not self.inflight:
@@ -438,7 +464,7 @@ class Cloud:
                 peers = self.engine.rpc("set_launch_wakeup", wake.getsockname())
                 epoch = 0
             while True:
-                busy = bool(self.inflight or self.uploads or self.plan.queued or self.plan.chain)
+                busy = bool(self.inflight or self.frozen or self.uploads or self.plan.queued or self.plan.chain)
                 trace = self.layout.trace_prepare
                 if trace:
                     loop_ns = time.monotonic_ns()

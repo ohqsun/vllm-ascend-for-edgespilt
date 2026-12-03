@@ -54,6 +54,8 @@ class Running:
     inherited_prepared: int = 0
     consumed_boundary: torch.Tensor | None = None
     skipped_rows: int = 0
+    fence: torch.npu.Event | None = None
+    cycle_timing: tuple = ()
 
 
 class SegmentWorker(NPUWorker):
@@ -404,7 +406,7 @@ class SegmentWorker(NPUWorker):
                 self.forward_task.result()
                 self.forward_task = None
         completed = [(key, self.retire(key)) for key in (keys if launched else ())
-                     if key in self.running and self.running[key].safe.query()]
+                     if key in self.running and self._ready(key)]
         ready = self.input_ready_traced(requests) if self.layout.trace_upload else self.input_ready(requests)
         return (completed, ready, launched) if self.layout.concurrent_ingress else (completed, ready)
 
@@ -537,12 +539,54 @@ class SegmentWorker(NPUWorker):
             boundary, skipped
         )
 
+    @torch.inference_mode()
+    def capture_cycles(self):
+        from .cycle_graph import CycleGraph
+        with set_current_vllm_config(self.vllm_config):
+            self.cycles = {s: CycleGraph(self, s) for s in range(self.layout.b + 1)}
+
+    @torch.inference_mode()
+    def launch_cycle(self, commands):
+        cap = self.cycles[commands[0][0].stage]
+        with torch.npu.stream(self.compute):
+            before, staged, done = event(), event(), event()
+            before.record()
+            refs = cap.stage(self, commands)
+            staged.record()
+            cap.graph.replay()
+            done.record()
+            cap.replays += 1
+            cap.mark(-1)
+            anchored = event()
+            anchored.record()
+        host = None
+        with torch.npu.stream(self.download):
+            self.download.wait_event(anchored)
+            cap.host_ticks.copy_(cap.ticks, non_blocking=True)
+            if self.rank == 0:
+                n = commands[-1][0].rows
+                host = self._to_host(tuple(t[:n] for t in cap.output))
+            safe = event()
+            safe.record()
+        for i, (a, _) in enumerate(commands):
+            final = a.stage == self.layout.b
+            self.running[a.cycle, a.stage] = Running(
+                staged, staged, done, safe if final else done, host if final else None,
+                tuple(refs) if final else (), -1, "acl/cycle",
+                ((before, staged),) if i == 0 else (), fence=safe,
+                cycle_timing=(i, cap.host_ticks, anchored, cap.replays))
+
+    def _ready(self, key):
+        item = self.running[key]
+        return (item.fence or item.safe).query()
+
     def poll(self, keys):
-        return [key for key in keys if self.running[key].safe.query()]
+        return [key for key in keys if self._ready(key)]
 
     def retire(self, key):
         item = self.running.pop(key)
-        self.free_slots.append(item.slot)
+        if item.slot >= 0:
+            self.free_slots.append(item.slot)
         if item.consumed_boundary is not None:
             self.boundary_free.append(item.consumed_boundary)
         if item.workspace is not None:
@@ -551,6 +595,23 @@ class SegmentWorker(NPUWorker):
         duration = item.start.elapsed_time(item.end)
         end_ns = start_ns + round(duration * 1e6)
         metrics = {}
+        available_ns = end_ns + round(item.end.elapsed_time(item.safe) * 1e6) if item.safe is not item.end else end_ns
+        if item.cycle_timing:
+            i, ticks, anchored, serial = item.cycle_timing
+            # The 910B system counter runs at 50 MHz. Bracket the outside
+            # reference marker on the same stream; keep its uncertainty.
+            bracket = round(item.end.elapsed_time(anchored) * 1e6)
+            ref_ns = end_ns + bracket // 2
+            ref_tick = int(ticks[-1, 0])
+            a, b = int(ticks[2*i, 0]), int(ticks[2*i+1, 0])
+            s, e = ref_ns + (a-ref_tick)*20, ref_ns + (b-ref_tick)*20
+            if not (0 < a < b <= ref_tick and start_ns-bracket-200000 <= s <= e <= end_ns+bracket+200000):
+                raise RuntimeError(f"ACL device stamps outside replay: {a}, {b}, {ref_tick}, {s-start_ns}, {e-end_ns}")
+            metrics.update(graph_serial=serial, graph_stage_index=i, replay_start_ns=start_ns,
+                           replay_end_ns=end_ns, marker_error_ns=bracket//2)
+            start_ns, end_ns, duration = s, e, (e-s)/1e6
+            if item.safe is item.end:
+                available_ns = end_ns
         if item.ahead_timing:
             host_ns, first, last = item.ahead_timing
             metrics["ahead_submit_ns"] = host_ns
@@ -568,7 +629,7 @@ class SegmentWorker(NPUWorker):
                            prepare_stream_ms=first.elapsed_time(last))
         return {
             **metrics, "s_ns": start_ns, "e_ns": end_ns,
-            "f_ns": end_ns + round(item.end.elapsed_time(item.safe) * 1e6) if item.safe is not item.end else end_ns,
+            "f_ns": available_ns,
             "npu_ms": duration,
             "layout_ms": item.start.elapsed_time(item.packed),
             "graph_staging_ms": sum(a.elapsed_time(b) for a, b in item.graph_copies),

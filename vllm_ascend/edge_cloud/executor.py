@@ -43,6 +43,12 @@ class SegmentExecutor:
         self.layout = layout
         self.tp = tp
         self.graph_keys = set()
+        if entries is None and layout.frozen_cycle_graph:
+            try:
+                self.engine.collective_rpc("capture_cycles", timeout=300)
+            except BaseException:
+                self.close()
+                raise
         if entries is None and layout.graph_shapes:
             supported = self.rpc("graph_candidates")
             common = set.intersection(*(set(keys) for keys in supported))

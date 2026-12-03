@@ -38,8 +38,16 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     dispatch_before_egress: bool = False
     compact_continuations: bool = False
     early_a2: bool = False
+    frozen_cycle_graph: bool = False
 
     def __post_init__(self):
+        if self.frozen_cycle_graph:
+            if self.graph_shapes or self.early_a2 or self.decode_workspace == "direct":
+                raise ValueError("whole-cycle replay owns graph selection and segment boundaries")
+            if any(min(n, t) > self.block_size for n, t in zip(self.sequences, self.decode_limits)):
+                raise ValueError("cycle padding requires one distinct scratch slot per padded row")
+            if self.gamma_a_ms is not None or self.gamma_b_ms is not None:
+                raise ValueError("stage-only calibration cannot bound a padded ACL cycle")
         if self.early_a2 and (not self.compact_continuations or len(self.cuts) < 3):
             raise ValueError("early A2 requires compact continuations and a distinct second A stage")
         if self.compact_continuations and (not self.concurrent_ingress or self.decode_workspace != "ahead"):

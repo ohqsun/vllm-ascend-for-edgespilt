@@ -513,3 +513,19 @@ python -m examples.disaggregated.edge_cloud.trace_viewer.build_prefill \
 每次收包最多读取 `--ingress-batch` 条已到达消息。打包直接使用当前集合，单个组的设备存储必须落在每个共享成员已预留的上限内。服务端沿用固定 A→B 顺序与各入口 FCFS，按激活及所需 KV 真正就绪时间排序。每个加入成员都有上传完成事件，计算流在使用激活前等待该事件。单纯增加命令流水深度也会改变下一次冻结时的可见成员数，评估时应同时记录 B 的实际 decode 批宽和各入口等待。
 
 细分计时需在单独回放中开启 `trace_prepare` 和 `trace_upload`。设置 `trace_upload_device_events=false` 可仅测主机，避免在每次 H2D、广播前后插入设备事件。`control_pass` 和 `ingress_cpu` 给出控制器 poll、收包、解包和请求处理边界。`ingress_batch` 记录普通输入命令，`progress_rpc` 记录带输入的合并进度命令。`upload_ranks` 记录各 rank 的主机提交区间与上传流设备事件。对层段、RPC 和设备流分别取时间区间交集，可区分空档内的阻塞和已与计算重叠的工作。设备事件间隔包含流排队与流内空闲，DMA 与模型算子的实际重叠需在设备 profiler 中用同卡的执行区间核对。
+
+### 整轮规划与单次 ACL Graph 回放
+
+在云布局启用 `frozen_cycle_graph: true`，将 `early_a2` 设为 `false` 并将 `graph_shapes` 设为 `[]`。调度器在提交首段前锁定各入口 FCFS 成员、KV 页表和段行号。之后就绪的成员留到下一轮。纯 decode 按起始入口选择一个已捕获的后缀图，每个 TP rank 回放一次。含 prefill 的轮次沿用相同的冻结计划，逐段 eager 执行。
+
+图使用定宽缓冲区。新增成员预先写入保留行，段末在图内将有效的上游结果拷贝进下段前缀。每行的当前位置控制可见 KV，填充行使用保留的第零页。当前单页需容纳最大 decode 批宽。带耗时预算的布局需要另行标定整轮图。
+
+Ascend 910B2 的段边界由 Ascend C 时间戳核测量。源码构建会将其编入内核库。已有 wheel 安装可从仓库根目录执行以下命令，并将生成的共享库放在运行所用的 `vllm_ascend/edge_cloud/cycle_graph.py` 旁。
+
+```sh
+cmake -S examples/disaggregated/edge_cloud/cycle_stamp -B build/cycle_stamp -DSOC_VERSION=Ascend910B2
+cmake --build build/cycle_stamp
+cp build/cycle_stamp/lib/libedge_cloud_cycle_stamp.so vllm_ascend/edge_cloud/
+```
+
+单卡长度跨页测试入口为 `tests/e2e/edge_cloud/check_cycle_fia.py`。模型测试入口为 `tests/e2e/edge_cloud/check_cycle_model.py MODEL --tp 4`。日志中的 `graph_serial` 在每个 rank 的同一后缀图内递增，一轮中的各段共享该序号。
