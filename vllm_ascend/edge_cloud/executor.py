@@ -4,6 +4,7 @@
 """Launch an opt-in segment worker through vLLM's native uni/MP executors."""
 
 import logging
+import time
 
 import msgspec
 
@@ -45,7 +46,9 @@ class SegmentExecutor:
         self.graph_keys = set()
         if entries is None and layout.frozen_cycle_graph:
             try:
+                started = time.monotonic()
                 self.engine.collective_rpc("capture_cycles", timeout=300)
+                logging.getLogger(__name__).info("Frozen cycle graph capture completed in %.3f s", time.monotonic() - started)
             except BaseException:
                 self.close()
                 raise

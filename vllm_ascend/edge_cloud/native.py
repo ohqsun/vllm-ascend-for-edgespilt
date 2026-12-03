@@ -12,6 +12,7 @@ import queue
 import threading
 from collections import deque
 from pathlib import Path
+from unittest.mock import patch
 
 import msgspec
 import torch
@@ -42,6 +43,17 @@ class NativeMeter:
                     "sequence_limit": cfg.scheduler_config.max_num_seqs,
                     "graphs": str(cfg.compilation_config.cudagraph_mode)})
         self.clock = EventClock(torch.npu.current_stream(self.device))
+        self.replays = 0
+        original_replay = torch.npu.NPUGraph.replay
+
+        def observed_replay(graph, *args, **kwargs):
+            result = original_replay(graph, *args, **kwargs)
+            self.replays += 1
+            return result
+
+        # Only the dedicated benchmark worker installs this process-local probe.
+        self.replay_probe = patch.object(torch.npu.NPUGraph, "replay", observed_replay)
+        self.replay_probe.start()
         self.number = 0
         self.active = deque()
         self.queue = queue.Queue()
@@ -55,7 +67,7 @@ class NativeMeter:
     def begin(self, scheduled):
         self.number += 1
         self.clock = self.clock.refresh_if_idle(torch.npu.current_stream(self.device))
-        self.active.append((self.number, dict(scheduled.num_scheduled_tokens), {}, self.clock))
+        self.active.append((self.number, dict(scheduled.num_scheduled_tokens), {"initial_replays": self.replays}, self.clock))
         self.mark("forward_start")
 
     def mark(self, key):
@@ -64,6 +76,8 @@ class NativeMeter:
         # A queued forward belongs to the newest action, sampling retires the oldest.
         current = self.active[-1] if key.startswith("forward") else self.active[0]
         current[2][key] = stamp
+        if key == "forward_end":
+            current[2]["acl_replays"] = self.replays - current[2]["initial_replays"]
 
     def finish(self):
         self.mark("sample_end")
@@ -80,10 +94,11 @@ class NativeMeter:
                 times[region + "_start"] = clock.time_ns(start)
                 times[region + "_end"] = times[region + "_start"] + round(start.elapsed_time(end) * 1e6)
             self.write({"kind": "native_batch", "batch": batch, "members": list(tokens),
-                        "scheduled_tokens": tokens,
+                        "scheduled_tokens": tokens, "acl_replays": stamps["acl_replays"],
                         "rank": self.rank, "clock_error_ns": clock.error_ns, **times})
 
     def close(self):
+        self.replay_probe.stop()
         self.queue.put(None)
         self.writer.join()
         self.stream.close()
