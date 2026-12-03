@@ -141,6 +141,17 @@ class FixedAB:
                 return chain
         return Chain(b, protected=protected) if protected else None
 
+    def freeze_cycle(self):
+        """Select every entrance on the queue-owner thread before submitting any segment."""
+        if self.chain is not None:
+            raise RuntimeError("cannot freeze an already issued chain")
+        plan = []
+        while (action := self.next_action()) is not None:
+            plan.append((action, self.last_decision))
+            if action.stage == self.layout.b:
+                break
+        return plan
+
     def next_action(self) -> Action | None:
         self.last_decision = {}
         chain = self.chain or self._start()

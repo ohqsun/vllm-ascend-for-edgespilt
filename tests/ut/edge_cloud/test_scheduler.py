@@ -5,6 +5,24 @@ from vllm_ascend.edge_cloud.protocol import Layout, Work
 from vllm_ascend.edge_cloud.scheduler import FixedAB
 
 
+def test_cycle_cutoff_preserves_late_and_overflow_fcfs():
+    layout = Layout((2, 4, 6, 8), (1, 2, 3, 4), (1, 2, 3, 4), frozen_cycle_graph=True)
+    planner = FixedAB(layout)
+    def offer(name, entry, ready):
+        planner.offer(Work(name, 0, entry, 0, 1, "decode", True), ready)
+    for entry in range(4):
+        offer(str(entry), entry, 1)
+    offer("overflow", 0, 2)
+    first = planner.freeze_cycle()
+    offer("late", 3, 3)
+    assert [a.inherited for a, _ in first] == [0, 1, 2, 3]
+    assert [u.request for u in first[-1][0].members] == ["0", "1", "2", "3"]
+    assert planner.queued == {"overflow", "late"}
+    assert [u.request for u in planner.freeze_cycle()[-1][0].members] == ["overflow", "late"]
+    offer("b", 3, 4)
+    assert [a.stage for a, _ in planner.freeze_cycle()] == [3]
+
+
 def test_four_independent_freezes():
     scheduler = FixedAB(Layout((4, 8, 16, 24), (2, 4, 6, 7), (2, 4, 6, 7), 2))
     arrivals = [(8,"1a"), (30,"1b"), (13,"2a"), (36,"2b"), (46,"2c"),
