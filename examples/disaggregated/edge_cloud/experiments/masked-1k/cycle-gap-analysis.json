@@ -1,0 +1,794 @@
+{
+  "R1": {
+    "all": {
+      "count": 9022,
+      "seconds": 65.74161212400038,
+      "p50_ms": 7.174653500005661,
+      "p95_ms": 8.556364999996731,
+      "fields_s": {
+        "B_to_available": 3.2575560810004403,
+        "available_to_retire": 45.653675226000445,
+        "retire_to_last_send": 1.67445900699902,
+        "last_send_to_prep": 6.801365912000583,
+        "freeze_plan": 0.5732109159994611,
+        "build_tables": 0.09707069400045024,
+        "submit_to_device": 7.684274287999982
+      },
+      "queue_nonempty_s": {
+        "B_to_available": 0.13015749400004425,
+        "available_to_retire": 26.218956342000652,
+        "retire_to_last_send": 1.60444288399947,
+        "last_send_to_prep": 2.884776433000282,
+        "freeze_plan": 0.573210915999462,
+        "build_tables": 0.01035559999999262,
+        "submit_to_device": 0.36310521899993525
+      },
+      "first_selected_s": {
+        "before_upload": 0.35765123200023663,
+        "upload_to_ingress": 2.555321434000085,
+        "ingress_to_enqueued": 1.0044109979999936,
+        "after_first_enqueued": 2.883982248000268
+      },
+      "median_example": {
+        "cycle": 6541,
+        "gap": 7.1749240000062855,
+        "start": 109476.093339,
+        "end": 109483.268263,
+        "fields": {
+          "B_to_available": 0.37714900000719354,
+          "available_to_retire": 5.041241999992053,
+          "retire_to_last_send": 0.21921100000326987,
+          "last_send_to_prep": 0.3622729999915464,
+          "freeze_plan": 0.06406000000424683,
+          "build_tables": 0.00998000000254251,
+          "submit_to_device": 1.1010090000054333
+        },
+        "ready": {
+          "B_to_available": 0.0,
+          "available_to_retire": 2.9102319999947213,
+          "retire_to_last_send": 0.21921100000326987,
+          "last_send_to_prep": 0.3622729999915464,
+          "freeze_plan": 0.06406000000424683,
+          "build_tables": 0.0,
+          "submit_to_device": 0.0
+        },
+        "first_selected": {
+          "before_upload": 0.0,
+          "upload_to_ingress": 0.0,
+          "ingress_to_enqueued": 0.0,
+          "after_first_enqueued": 0.3622729999915464
+        },
+        "reclaim": {
+          "until_launch_rpc_returns": 0.2756269999954384,
+          "launch_return_to_first_retire": 3.769436999995378,
+          "first_to_last_retire": 0.9961780000012368
+        },
+        "previous_stages": 3,
+        "pre_first_ingress": {
+          "count": 2,
+          "span_ms": 3.769436999995378,
+          "after_first_ingress_ms": 3.610445999991498
+        },
+        "graph_pair": true,
+        "next_graph": true,
+        "prev_retire_minus_B": 5.418390999999247,
+        "first_start_minus_submit": 1.1010090000054333,
+        "available_minus_B": 0.37714900000719354,
+        "retire_minus_available": 5.041241999992053,
+        "next_stage": "A2",
+        "prev_size": 2,
+        "next_size": 2
+      },
+      "max_example": {
+        "cycle": 9195,
+        "gap": 46.73455700001796,
+        "start": 141911.990608,
+        "end": 141958.725165,
+        "fields": {
+          "B_to_available": 0.38529999999445863,
+          "available_to_retire": 2.326163000019733,
+          "retire_to_last_send": 0.13619099999777973,
+          "last_send_to_prep": 42.97711199999321,
+          "freeze_plan": 0.04553000000305474,
+          "build_tables": 0.00826000000233762,
+          "submit_to_device": 0.8560010000073817
+        },
+        "ready": {
+          "B_to_available": 0.0,
+          "available_to_retire": 0.0,
+          "retire_to_last_send": 0.0,
+          "last_send_to_prep": 0.02777099999366328,
+          "freeze_plan": 0.04553000000305474,
+          "build_tables": 0.0,
+          "submit_to_device": 0.0
+        },
+        "first_selected": {
+          "before_upload": 30.826574000006076,
+          "upload_to_ingress": 10.369095000001835,
+          "ingress_to_enqueued": 1.7536719999916386,
+          "after_first_enqueued": 0.02777099999366328
+        },
+        "reclaim": {
+          "until_launch_rpc_returns": 0.2917390000075102,
+          "launch_return_to_first_retire": 1.473969999991823,
+          "first_to_last_retire": 0.5604540000203997
+        },
+        "previous_stages": 2,
+        "pre_first_ingress": {
+          "count": 0,
+          "span_ms": 1.473969999991823,
+          "after_first_ingress_ms": 0.0
+        },
+        "graph_pair": true,
+        "next_graph": true,
+        "prev_retire_minus_B": 2.7114630000141915,
+        "first_start_minus_submit": 0.8560010000073817,
+        "available_minus_B": 0.38529999999445863,
+        "retire_minus_available": 2.326163000019733,
+        "next_stage": "A3",
+        "prev_size": 1,
+        "next_size": 1
+      }
+    },
+    "graph_pair": {
+      "count": 8344,
+      "seconds": 61.36407564600045,
+      "p50_ms": 7.2249454999982845,
+      "p95_ms": 8.844154999998864,
+      "fields_s": {
+        "B_to_available": 3.1906877720004703,
+        "available_to_retire": 42.02835171600035,
+        "retire_to_last_send": 1.5179564359989963,
+        "last_send_to_prep": 6.583524689000613,
+        "freeze_plan": 0.5171390389994922,
+        "build_tables": 0.08915025600046284,
+        "submit_to_device": 7.43726573800006
+      },
+      "queue_nonempty_s": {
+        "B_to_available": 0.06359625200007576,
+        "available_to_retire": 22.600377114000562,
+        "retire_to_last_send": 1.4479403129994461,
+        "last_send_to_prep": 2.6669352100003123,
+        "freeze_plan": 0.5171390389994922,
+        "build_tables": 0.0025054930000005696,
+        "submit_to_device": 0.11791039600002114
+      },
+      "first_selected_s": {
+        "before_upload": 0.35765123200023663,
+        "upload_to_ingress": 2.555321434000085,
+        "ingress_to_enqueued": 1.0036168129999932,
+        "after_first_enqueued": 2.666935210000298
+      },
+      "median_example": {
+        "cycle": 5609,
+        "gap": 7.225046999999904,
+        "start": 98971.554203,
+        "end": 98978.77925,
+        "fields": {
+          "B_to_available": 0.4137719999998808,
+          "available_to_retire": 5.143195999989985,
+          "retire_to_last_send": 0.1921520000032615,
+          "last_send_to_prep": 0.3710419999988517,
+          "freeze_plan": 0.06273099999816623,
+          "build_tables": 0.010399999999208376,
+          "submit_to_device": 1.031754000010551
+        },
+        "ready": {
+          "B_to_available": 0.0,
+          "available_to_retire": 2.874220999990939,
+          "retire_to_last_send": 0.1921520000032615,
+          "last_send_to_prep": 0.3710419999988517,
+          "freeze_plan": 0.06273099999816623,
+          "build_tables": 0.0,
+          "submit_to_device": 0.0
+        },
+        "first_selected": {
+          "before_upload": 0.0,
+          "upload_to_ingress": 0.0,
+          "ingress_to_enqueued": 0.0,
+          "after_first_enqueued": 0.3710419999988517
+        },
+        "reclaim": {
+          "until_launch_rpc_returns": 0.41878199999337085,
+          "launch_return_to_first_retire": 3.748896999997669,
+          "first_to_last_retire": 0.9755169999989448
+        },
+        "previous_stages": 3,
+        "pre_first_ingress": {
+          "count": 2,
+          "span_ms": 3.748896999997669,
+          "after_first_ingress_ms": 3.5989059999992605
+        },
+        "graph_pair": true,
+        "next_graph": true,
+        "prev_retire_minus_B": 5.556967999989865,
+        "first_start_minus_submit": 1.031754000010551,
+        "available_minus_B": 0.4137719999998808,
+        "retire_minus_available": 5.143195999989985,
+        "next_stage": "A2",
+        "prev_size": 2,
+        "next_size": 2
+      },
+      "max_example": {
+        "cycle": 9195,
+        "gap": 46.73455700001796,
+        "start": 141911.990608,
+        "end": 141958.725165,
+        "fields": {
+          "B_to_available": 0.38529999999445863,
+          "available_to_retire": 2.326163000019733,
+          "retire_to_last_send": 0.13619099999777973,
+          "last_send_to_prep": 42.97711199999321,
+          "freeze_plan": 0.04553000000305474,
+          "build_tables": 0.00826000000233762,
+          "submit_to_device": 0.8560010000073817
+        },
+        "ready": {
+          "B_to_available": 0.0,
+          "available_to_retire": 0.0,
+          "retire_to_last_send": 0.0,
+          "last_send_to_prep": 0.02777099999366328,
+          "freeze_plan": 0.04553000000305474,
+          "build_tables": 0.0,
+          "submit_to_device": 0.0
+        },
+        "first_selected": {
+          "before_upload": 30.826574000006076,
+          "upload_to_ingress": 10.369095000001835,
+          "ingress_to_enqueued": 1.7536719999916386,
+          "after_first_enqueued": 0.02777099999366328
+        },
+        "reclaim": {
+          "until_launch_rpc_returns": 0.2917390000075102,
+          "launch_return_to_first_retire": 1.473969999991823,
+          "first_to_last_retire": 0.5604540000203997
+        },
+        "previous_stages": 2,
+        "pre_first_ingress": {
+          "count": 0,
+          "span_ms": 1.473969999991823,
+          "after_first_ingress_ms": 0.0
+        },
+        "graph_pair": true,
+        "next_graph": true,
+        "prev_retire_minus_B": 2.7114630000141915,
+        "first_start_minus_submit": 0.8560010000073817,
+        "available_minus_B": 0.38529999999445863,
+        "retire_minus_available": 2.326163000019733,
+        "next_stage": "A3",
+        "prev_size": 1,
+        "next_size": 1
+      }
+    },
+    "previous_graph_count": 8487,
+    "previous_graph_reclaim_s": {
+      "until_launch_rpc_returns": 4.43394078599953,
+      "launch_return_to_first_retire": 30.00485867900027,
+      "first_to_last_retire": 8.408328052000558
+    },
+    "previous_graph_by_stage_count": {
+      "1": {
+        "count": 585,
+        "p50_gap_ms": 6.154561000003014,
+        "p50_available_to_retire_ms": 4.1622150000039255,
+        "p50_first_to_last_retire_ms": 0.0
+      },
+      "2": {
+        "count": 2170,
+        "p50_gap_ms": 6.698413000001892,
+        "p50_available_to_retire_ms": 4.607137999999395,
+        "p50_first_to_last_retire_ms": 0.5739389999944251
+      },
+      "3": {
+        "count": 2566,
+        "p50_gap_ms": 7.138567500005593,
+        "p50_available_to_retire_ms": 5.14164150000579,
+        "p50_first_to_last_retire_ms": 1.0015725000048405
+      },
+      "4": {
+        "count": 3166,
+        "p50_gap_ms": 7.683803499996429,
+        "p50_available_to_retire_ms": 5.608338999998523,
+        "p50_first_to_last_retire_ms": 1.4196199999969394
+      }
+    },
+    "first_retire_ingress": {
+      "False": {
+        "n": 633,
+        "s": 0.8269027559999049,
+        "p50_ms": 1.172707999998238,
+        "after_first_ingress_s": 0.0
+      },
+      "True": {
+        "n": 7854,
+        "s": 29.177955923000365,
+        "p50_ms": 3.7487675000011222,
+        "after_first_ingress_s": 27.79464395800024
+      }
+    },
+    "host_clock_checks": {
+      "prev_retire_minus_B": {
+        "negative": 0,
+        "sum_negative_ms": 0,
+        "min_ms": 0
+      },
+      "first_start_minus_submit": {
+        "negative": 58,
+        "sum_negative_ms": -4.460083000063605,
+        "min_ms": -0.16915000000153668
+      },
+      "available_minus_B": {
+        "negative": 0,
+        "sum_negative_ms": 0,
+        "min_ms": 0
+      },
+      "retire_minus_available": {
+        "negative": 0,
+        "sum_negative_ms": 0,
+        "min_ms": 0
+      }
+    },
+    "clock_error_us_max": 607.919,
+    "decode_step_ms": {
+      "prefix_queue": {
+        "count": 16368,
+        "max": 52.27490899999975,
+        "p50": 3.955938999992213,
+        "p95": 22.657584000000497,
+        "p99": 28.134044000002177
+      },
+      "prefix_rpc": {
+        "count": 16368,
+        "max": 25.757155999992392,
+        "p50": 14.823706999988644,
+        "p95": 22.731794999999693,
+        "p99": 24.16900499998883
+      },
+      "upload_to_ingress": {
+        "count": 16368,
+        "max": 388.04958199999965,
+        "p50": 23.967083999996248,
+        "p95": 64.63732900000468,
+        "p99": 129.90326099999947
+      },
+      "ingress_to_enqueue": {
+        "count": 16368,
+        "max": 72.44464500000322,
+        "p50": 5.533269999999902,
+        "p95": 12.448470000002999,
+        "p99": 14.576046000001952
+      },
+      "entry_queue": {
+        "count": 16368,
+        "max": 181.76793800000087,
+        "p50": 3.4806749999988824,
+        "p95": 4.226830999999947,
+        "p99": 75.65137799999866
+      },
+      "egress_to_edge": {
+        "count": 16368,
+        "max": 12.847923000001174,
+        "p50": 10.867378000009921,
+        "p95": 11.46081299999787,
+        "p99": 11.971906999999192
+      },
+      "tail_queue": {
+        "count": 16368,
+        "max": 52.76176199999463,
+        "p50": 9.859471000003396,
+        "p95": 29.456864000007045,
+        "p99": 39.51564599999983
+      },
+      "tail_rpc": {
+        "count": 16368,
+        "max": 11.837515999999596,
+        "p50": 4.7577650000021094,
+        "p95": 5.206996999986586,
+        "p99": 5.467640000002575
+      },
+      "cloud_roundtrip": {
+        "count": 16368,
+        "max": 508.8703779999996,
+        "p50": 56.6021000000037,
+        "p95": 153.87493600000016,
+        "p99": 221.78649799999994
+      }
+    }
+  },
+  "R2": {
+    "all": {
+      "count": 9108,
+      "seconds": 67.02110634300024,
+      "p50_ms": 7.181638499998371,
+      "p95_ms": 9.270237999997335,
+      "fields_s": {
+        "B_to_available": 3.572016492999465,
+        "available_to_retire": 43.83972191500137,
+        "retire_to_last_send": 1.6788752249993646,
+        "last_send_to_prep": 7.886816368999886,
+        "freeze_plan": 0.5755611349998171,
+        "build_tables": 0.09946013099922402,
+        "submit_to_device": 9.36865507500111
+      },
+      "queue_nonempty_s": {
+        "B_to_available": 0.2899662479999739,
+        "available_to_retire": 25.85523887300079,
+        "retire_to_last_send": 1.5988257189993742,
+        "last_send_to_prep": 2.848746868999982,
+        "freeze_plan": 0.5755611349998153,
+        "build_tables": 0.013055770000038137,
+        "submit_to_device": 0.8293640980000143
+      },
+      "first_selected_s": {
+        "before_upload": 0.49049289600019985,
+        "upload_to_ingress": 3.3194066670003233,
+        "ingress_to_enqueued": 1.2297496989993888,
+        "after_first_enqueued": 2.8471671069999753
+      },
+      "median_example": {
+        "cycle": 16522,
+        "gap": 7.181821999998647,
+        "start": 120408.647207,
+        "end": 120415.829029,
+        "fields": {
+          "B_to_available": 0.40516999999817926,
+          "available_to_retire": 5.037574999994831,
+          "retire_to_last_send": 0.18109199999889825,
+          "last_send_to_prep": 0.3579920000047423,
+          "freeze_plan": 0.05791099999623839,
+          "build_tables": 0.011180000001331791,
+          "submit_to_device": 1.1309020000044256
+        },
+        "ready": {
+          "B_to_available": 0.0,
+          "available_to_retire": 2.9007409999903757,
+          "retire_to_last_send": 0.18109199999889825,
+          "last_send_to_prep": 0.3579920000047423,
+          "freeze_plan": 0.05791099999623839,
+          "build_tables": 0.0,
+          "submit_to_device": 0.0
+        },
+        "first_selected": {
+          "before_upload": 0.0,
+          "upload_to_ingress": 0.0,
+          "ingress_to_enqueued": 0.0,
+          "after_first_enqueued": 0.3579920000047423
+        },
+        "reclaim": {
+          "until_launch_rpc_returns": 0.2757010000059381,
+          "launch_return_to_first_retire": 3.734266999992542,
+          "first_to_last_retire": 1.027606999996351
+        },
+        "previous_stages": 3,
+        "pre_first_ingress": {
+          "count": 2,
+          "span_ms": 3.734266999992542,
+          "after_first_ingress_ms": 3.569816000002902
+        },
+        "graph_pair": true,
+        "next_graph": true,
+        "prev_retire_minus_B": 5.44274499999301,
+        "first_start_minus_submit": 1.1309020000044256,
+        "available_minus_B": 0.40516999999817926,
+        "retire_minus_available": 5.037574999994831,
+        "next_stage": "A1",
+        "prev_size": 2,
+        "next_size": 1
+      },
+      "max_example": {
+        "cycle": 18303,
+        "gap": 46.50701800000388,
+        "start": 143057.709428,
+        "end": 143104.216446,
+        "fields": {
+          "B_to_available": 0.40734999999403954,
+          "available_to_retire": 2.3894520000030752,
+          "retire_to_last_send": 0.15162099999724887,
+          "last_send_to_prep": 42.72099900001194,
+          "freeze_plan": 0.045431000005919486,
+          "build_tables": 0.008429999987129122,
+          "submit_to_device": 0.7837350000045262
+        },
+        "ready": {
+          "B_to_available": 0.0,
+          "available_to_retire": 0.0,
+          "retire_to_last_send": 0.0,
+          "last_send_to_prep": 0.024610000022221357,
+          "freeze_plan": 0.045431000005919486,
+          "build_tables": 0.0,
+          "submit_to_device": 0.0
+        },
+        "first_selected": {
+          "before_upload": 30.579911000007996,
+          "upload_to_ingress": 10.36851500000921,
+          "ingress_to_enqueued": 1.7479629999725148,
+          "after_first_enqueued": 0.024610000022221357
+        },
+        "reclaim": {
+          "until_launch_rpc_returns": 0.3966169999912381,
+          "launch_return_to_first_retire": 1.443401000025915,
+          "first_to_last_retire": 0.5494339999859221
+        },
+        "previous_stages": 2,
+        "pre_first_ingress": {
+          "count": 0,
+          "span_ms": 1.443401000025915,
+          "after_first_ingress_ms": 0.0
+        },
+        "graph_pair": true,
+        "next_graph": true,
+        "prev_retire_minus_B": 2.7968019999971148,
+        "first_start_minus_submit": 0.7837350000045262,
+        "available_minus_B": 0.40734999999403954,
+        "retire_minus_available": 2.3894520000030752,
+        "next_stage": "A3",
+        "prev_size": 1,
+        "next_size": 1
+      }
+    },
+    "graph_pair": {
+      "count": 8370,
+      "seconds": 61.99864672900016,
+      "p50_ms": 7.202341999996861,
+      "p95_ms": 9.752201000010245,
+      "fields_s": {
+        "B_to_available": 3.398178634999451,
+        "available_to_retire": 40.05903454800133,
+        "retire_to_last_send": 1.500556852999438,
+        "last_send_to_prep": 7.643028886999949,
+        "freeze_plan": 0.5117542019998109,
+        "build_tables": 0.08990291499912564,
+        "submit_to_device": 8.796190689001062
+      },
+      "queue_nonempty_s": {
+        "B_to_available": 0.11695065999996586,
+        "available_to_retire": 22.082391299000758,
+        "retire_to_last_send": 1.4205073469994496,
+        "last_send_to_prep": 2.604959387000039,
+        "freeze_plan": 0.5117542019998109,
+        "build_tables": 0.003629564999930153,
+        "submit_to_device": 0.26425447699998406
+      },
+      "first_selected_s": {
+        "before_upload": 0.49049289600019985,
+        "upload_to_ingress": 3.3194066670003233,
+        "ingress_to_enqueued": 1.22894685299939,
+        "after_first_enqueued": 2.6041824710000365
+      },
+      "median_example": {
+        "cycle": 15056,
+        "gap": 7.202389999991283,
+        "start": 103399.332187,
+        "end": 103406.534577,
+        "fields": {
+          "B_to_available": 0.4115379999857396,
+          "available_to_retire": 5.020558000003803,
+          "retire_to_last_send": 0.19225200000801124,
+          "last_send_to_prep": 0.41721299999335315,
+          "freeze_plan": 0.06235999999626074,
+          "build_tables": 0.010000000009313226,
+          "submit_to_device": 1.0884689999948023
+        },
+        "ready": {
+          "B_to_available": 0.0,
+          "available_to_retire": 2.84708999999566,
+          "retire_to_last_send": 0.19225200000801124,
+          "last_send_to_prep": 0.41721299999335315,
+          "freeze_plan": 0.06235999999626074,
+          "build_tables": 0.0,
+          "submit_to_device": 0.0
+        },
+        "first_selected": {
+          "before_upload": 0.0,
+          "upload_to_ingress": 0.0,
+          "ingress_to_enqueued": 0.0,
+          "after_first_enqueued": 0.41721299999335315
+        },
+        "reclaim": {
+          "until_launch_rpc_returns": 0.32885400000668596,
+          "launch_return_to_first_retire": 3.6958469999954104,
+          "first_to_last_retire": 0.9958570000017062
+        },
+        "previous_stages": 3,
+        "pre_first_ingress": {
+          "count": 2,
+          "span_ms": 3.6958469999954104,
+          "after_first_ingress_ms": 3.5421559999958845
+        },
+        "graph_pair": true,
+        "next_graph": true,
+        "prev_retire_minus_B": 5.432095999989542,
+        "first_start_minus_submit": 1.0884689999948023,
+        "available_minus_B": 0.4115379999857396,
+        "retire_minus_available": 5.020558000003803,
+        "next_stage": "A2",
+        "prev_size": 2,
+        "next_size": 2
+      },
+      "max_example": {
+        "cycle": 18303,
+        "gap": 46.50701800000388,
+        "start": 143057.709428,
+        "end": 143104.216446,
+        "fields": {
+          "B_to_available": 0.40734999999403954,
+          "available_to_retire": 2.3894520000030752,
+          "retire_to_last_send": 0.15162099999724887,
+          "last_send_to_prep": 42.72099900001194,
+          "freeze_plan": 0.045431000005919486,
+          "build_tables": 0.008429999987129122,
+          "submit_to_device": 0.7837350000045262
+        },
+        "ready": {
+          "B_to_available": 0.0,
+          "available_to_retire": 0.0,
+          "retire_to_last_send": 0.0,
+          "last_send_to_prep": 0.024610000022221357,
+          "freeze_plan": 0.045431000005919486,
+          "build_tables": 0.0,
+          "submit_to_device": 0.0
+        },
+        "first_selected": {
+          "before_upload": 30.579911000007996,
+          "upload_to_ingress": 10.36851500000921,
+          "ingress_to_enqueued": 1.7479629999725148,
+          "after_first_enqueued": 0.024610000022221357
+        },
+        "reclaim": {
+          "until_launch_rpc_returns": 0.3966169999912381,
+          "launch_return_to_first_retire": 1.443401000025915,
+          "first_to_last_retire": 0.5494339999859221
+        },
+        "previous_stages": 2,
+        "pre_first_ingress": {
+          "count": 0,
+          "span_ms": 1.443401000025915,
+          "after_first_ingress_ms": 0.0
+        },
+        "graph_pair": true,
+        "next_graph": true,
+        "prev_retire_minus_B": 2.7968019999971148,
+        "first_start_minus_submit": 0.7837350000045262,
+        "available_minus_B": 0.40734999999403954,
+        "retire_minus_available": 2.3894520000030752,
+        "next_stage": "A3",
+        "prev_size": 1,
+        "next_size": 1
+      }
+    },
+    "previous_graph_count": 8573,
+    "previous_graph_reclaim_s": {
+      "until_launch_rpc_returns": 3.0728238640007075,
+      "launch_return_to_first_retire": 29.81464327900005,
+      "first_to_last_retire": 8.337560834000579
+    },
+    "previous_graph_by_stage_count": {
+      "1": {
+        "count": 556,
+        "p50_gap_ms": 6.196891500003403,
+        "p50_available_to_retire_ms": 4.06014449999202,
+        "p50_first_to_last_retire_ms": 0.0
+      },
+      "2": {
+        "count": 2238,
+        "p50_gap_ms": 6.69707550000021,
+        "p50_available_to_retire_ms": 4.4953999999997905,
+        "p50_first_to_last_retire_ms": 0.5656390000003739
+      },
+      "3": {
+        "count": 2598,
+        "p50_gap_ms": 7.120907999997144,
+        "p50_available_to_retire_ms": 5.007340500000282,
+        "p50_first_to_last_retire_ms": 0.9821974999940721
+      },
+      "4": {
+        "count": 3181,
+        "p50_gap_ms": 7.657952999987174,
+        "p50_available_to_retire_ms": 5.476070999997319,
+        "p50_first_to_last_retire_ms": 1.3955900000000838
+      }
+    },
+    "first_retire_ingress": {
+      "False": {
+        "n": 734,
+        "s": 0.9350093779999734,
+        "p50_ms": 1.1565635000006296,
+        "after_first_ingress_s": 0.0
+      },
+      "True": {
+        "n": 7839,
+        "s": 28.879633901000076,
+        "p50_ms": 3.712507000003825,
+        "after_first_ingress_s": 27.525713085999623
+      }
+    },
+    "host_clock_checks": {
+      "prev_retire_minus_B": {
+        "negative": 0,
+        "sum_negative_ms": 0,
+        "min_ms": 0
+      },
+      "first_start_minus_submit": {
+        "negative": 0,
+        "sum_negative_ms": 0,
+        "min_ms": 0
+      },
+      "available_minus_B": {
+        "negative": 0,
+        "sum_negative_ms": 0,
+        "min_ms": 0
+      },
+      "retire_minus_available": {
+        "negative": 0,
+        "sum_negative_ms": 0,
+        "min_ms": 0
+      }
+    },
+    "clock_error_us_max": 58.545,
+    "decode_step_ms": {
+      "prefix_queue": {
+        "count": 16368,
+        "max": 36.64599499999895,
+        "p50": 4.11376000000746,
+        "p95": 22.829925999991246,
+        "p99": 28.47111600000062
+      },
+      "prefix_rpc": {
+        "count": 16368,
+        "max": 27.19028699999035,
+        "p50": 14.499504999999772,
+        "p95": 22.894046000001254,
+        "p99": 24.245426000008592
+      },
+      "upload_to_ingress": {
+        "count": 16368,
+        "max": 395.2622530000008,
+        "p50": 23.422160000001895,
+        "p95": 62.54875300000276,
+        "p99": 103.46274900001299
+      },
+      "ingress_to_enqueue": {
+        "count": 16368,
+        "max": 64.83022000000346,
+        "p50": 5.451110000009066,
+        "p95": 12.39364999999816,
+        "p99": 14.37036500000977
+      },
+      "entry_queue": {
+        "count": 16368,
+        "max": 194.00542499999574,
+        "p50": 3.4359350000013364,
+        "p95": 4.55228299999726,
+        "p99": 75.48421599999892
+      },
+      "egress_to_edge": {
+        "count": 16368,
+        "max": 12.968243999988772,
+        "p50": 10.890847999995458,
+        "p95": 11.508892999998352,
+        "p99": 11.970277000000351
+      },
+      "tail_queue": {
+        "count": 16368,
+        "max": 53.0546539999923,
+        "p50": 10.33146499999566,
+        "p95": 29.97947700000077,
+        "p99": 39.81733799999347
+      },
+      "tail_rpc": {
+        "count": 16368,
+        "max": 7.178901999999653,
+        "p50": 4.783244999998715,
+        "p95": 5.295998000001418,
+        "p99": 5.5709009999991395
+      },
+      "cloud_roundtrip": {
+        "count": 16368,
+        "max": 441.60859899999923,
+        "p50": 55.93263599999773,
+        "p95": 139.33171899999797,
+        "p99": 219.89222299999892
+      }
+    }
+  }
+}
