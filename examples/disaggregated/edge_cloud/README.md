@@ -286,7 +286,7 @@ python -m examples.disaggregated.edge_cloud.trace_analysis.suffix_audit \
 
 ### 端卡前缀和末层合批
 
-给 `vllm-ascend-edge-cloud edge` 传入 `--edge-prefix-batch` 和 `--edge-tail-batch` 可分别设置端侧每批的请求数上限，两项默认均为 1。服务每次选择最早仍在等待的端侧调用。前缀调用可合并同一切分点的就绪请求，末层调用可合并该服务中不同切分点的就绪请求。两类调用共用串行 NPU 执行线程。每批还受布局中 B 的 token 和序列上限约束，实际队列较短时立即执行。不同端进程或物理端设备各自在本地组批。
+给每个 `vllm-ascend-edge-cloud edge` 服务传入 `--edge-batching` 可同时开启前缀和末层合批，每类最多 16 个请求。省略该开关时两项上限默认为 1。`--edge-prefix-batch` 和 `--edge-tail-batch` 可分别覆盖对应上限，例如 `--edge-batching --edge-tail-batch 1` 仅启用前缀合批。服务每次选择等待最久的端侧调用。前缀只加入同一切分点的就绪请求，末层可加入该端卡上不同切分点已回传的请求。两类调用共用串行 NPU 执行线程。实际批大小受布局中的 token 和序列上限约束，队列较短时直接执行。各端卡独立组批。
 
 每个成员使用自己的位置与分页 KV 表，prefill 可与 decode 一起执行。前缀按行边界还原每个会话的 hidden、residual。末层只对需要输出的会话取最后一行 logits，按各自的温度和随机数状态采样。`edge_batch` 事件包含本次实际调用的成员和主机起止时间。每请求的前缀或末层事件引用同一时间区间，因此一张端卡的 RPC 时间按区间并集或实际调用记录统计。
 
