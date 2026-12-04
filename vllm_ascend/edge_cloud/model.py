@@ -85,7 +85,7 @@ class PartitionedQwen3(Qwen3ForCausalLM):
         return hidden, residual
 
     def forward_segment_out(self, stage, positions, hidden, residual, target):
-        """Dense Qwen3 eager decode, with both boundary outputs written into the reserved rows."""
+        """Write both dense Qwen3 decode boundary outputs into caller-owned rows."""
         from vllm.distributed import get_tp_group
         from vllm_ascend.utils import enable_custom_op
 

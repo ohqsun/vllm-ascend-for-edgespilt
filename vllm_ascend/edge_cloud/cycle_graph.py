@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One fixed-capacity ACL capture per starting entrance; all KV lengths remain dynamic."""
+"""Reusable ACL suffix graphs with dynamic KV positions and fixed physical row layouts."""
 
 import ctypes
 from dataclasses import dataclass
@@ -19,9 +19,27 @@ class Bank:
     scratch: range
 
 
+def expanded_capacities(capacities):
+    # At least one inherited row at every subsequent entrance.
+    sizes = [capacities[0]]
+    for size in capacities[1:]:
+        sizes.append(sizes[-1] + size - 1)
+    return tuple(sizes)
+
+
+def fits_reserved(counts, capacities):
+    """Each entrance may append only after all physical rows of its predecessor."""
+    return all(current - inherited <= capacity - previous_capacity
+               for inherited, current, previous_capacity, capacity
+               in zip(counts, counts[1:], capacities, capacities[1:]))
+
+
 class CycleGraph:
-    def __init__(self, worker, first):
+    def __init__(self, worker, first, sizes=None, boundary="masked"):
         layout = worker.layout
+        self.boundary = boundary
+        self.sizes = sizes or tuple(min(layout.sequences[s], layout.decode_limits[s])
+                                    for s in range(first, layout.b + 1))
         self.banks = []
         self.replays = 0
         self.ticks = torch.zeros((2 * (layout.b + 1 - first) + 1, 8),
@@ -38,8 +56,9 @@ class CycleGraph:
         # This tensor is allocated outside the graph pool. Retain its storage
         # for every replay, including after other suffix graphs are captured.
         self.kv_index = torch.arange(extent, dtype=torch.int32, device=worker.device)
-        for s in range(first, layout.b + 1):
-            n = min(layout.sequences[s], layout.decode_limits[s])
+        for s, n in enumerate(self.sizes, first):
+            if n > min(layout.block_size, layout.tokens[-1]):
+                raise ValueError("physical cycle rows exceed rotary workspace or scratch page capacity")
             scratch = range(n)  # Page zero is reserved on every layer.
             rows = BatchRows(list(range(n + 1)), [0] * n, [1] * n, list(scratch),
                              [[0] * layout.pages_per_full_context for _ in scratch])
@@ -56,8 +75,15 @@ class CycleGraph:
                 # device mask admits exactly the KV prefix through this position.
                 mask = (self.kv_index[None, :] > bank.batch.positions[:, None]).view(-1, 1, 1, extent)
                 next(iter(bank.batch.metadata.values())).cycle_kv_mask = mask
-                h, r = worker.attn[first + i].forward(worker.model, bank.batch, *bank.inputs.unbind())
-                if i + 1 < len(self.banks):
+                attention = worker.attn[first + i]
+                if self.boundary != "masked" and i + 1 < len(self.banks):
+                    target = self.banks[i + 1].inputs[:, :self.sizes[i]]
+                    h, r = attention.forward_out(worker.model, bank.batch, *bank.inputs.unbind(), target)
+                    if h.data_ptr() != target[0].data_ptr() or r.data_ptr() != target[1].data_ptr():
+                        raise RuntimeError("boundary producer must return the consumer's input storage")
+                else:
+                    h, r = attention.forward(worker.model, bank.batch, *bank.inputs.unbind())
+                if self.boundary == "masked" and i + 1 < len(self.banks):
                     n = bank.inputs.shape[1]
                     live = (bank.batch.slots >= layout.block_size).view(n, 1)
                     for dst, src in zip(self.banks[i + 1].inputs[:, :n].unbind(), (h, r), strict=True):
@@ -80,21 +106,34 @@ class CycleGraph:
 
     def stage(self, worker, commands):
         refs = []
+        physical = []
+        previous_capacity = 0
         for bank, (action, tables) in zip(self.banks, commands, strict=True):
             rows = worker._rows(action.members, tables)
             n = action.rows
+            if self.boundary == "reserved":
+                physical.extend(range(previous_capacity, previous_capacity + n - action.inherited))
+            else:
+                physical = list(range(n))
+            sparse = physical[-1] != n - 1
             for host, device, values, pad in zip(bank.hosts, bank.devices,
                                                  (rows.positions, rows.tables, rows.slots),
                                                  (0, 0, bank.scratch[n:]), strict=True):
                 array = host.numpy()
-                array[:n] = values
-                array[n:] = pad
+                if sparse:
+                    array[:] = bank.scratch if device is bank.batch.slots else 0
+                    array[physical] = values
+                else:
+                    array[:n] = values
+                    array[n:] = pad
                 device.copy_(host, non_blocking=True)
-            for i, unit in enumerate(action.members[action.inherited:], action.inherited):
+            for i, unit in zip(physical[action.inherited:], action.members[action.inherited:], strict=True):
                 pair, ready = worker.inputs.pop(unit.request)
                 worker.upload_traces.pop(unit.request, None)
                 worker.compute.wait_event(ready)
                 for dst, src in zip(bank.inputs[:, i:i + 1].unbind(), pair, strict=True):
                     dst.copy_(src)
                 refs.append(pair)
+            previous_capacity = len(bank.scratch)
+        self.output_rows = physical if sparse else None
         return refs

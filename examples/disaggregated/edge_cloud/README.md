@@ -528,4 +528,14 @@ cmake --build build/cycle_stamp
 cp build/cycle_stamp/lib/libedge_cloud_cycle_stamp.so vllm_ascend/edge_cloud/
 ```
 
-单卡长度跨页测试入口为 `tests/e2e/edge_cloud/check_cycle_fia.py`。模型测试入口为 `tests/e2e/edge_cloud/check_cycle_model.py MODEL --tp 4`。日志中的 `graph_serial` 在每个 rank 的同一后缀图内递增，一轮中的各段共享该序号。
+单卡长度跨页测试入口为 `tests/e2e/edge_cloud/check_cycle_fia.py`。模型测试入口为 `tests/e2e/edge_cloud/check_cycle_model.py MODEL --tp 4`。日志中的 `graph_serial` 在每个 rank 上逐轮递增，一轮中的各段共享该序号。
+
+在启用整轮图的云布局 JSON 中用 `cycle_boundary` 选择继承激活的交接方式。端侧合批由各端的 `--edge-batching` 单独控制。
+
+| 配置 | 行布局与选图 |
+|---|---|
+| `"cycle_boundary": "masked"`（默认） | 每个入口一张后缀图，有效行紧凑排列，图内按掩码复制到下一段。 |
+| `"cycle_boundary": "exact", "cycle_exact_shapes": [[1,2,3,4],[1,2],[2]]` | 每个数组是从本轮首段到 B 的各段有效行数。命中时按实际形状直写，缺省形状走原紧凑掩码图。列出的形状在启动期捕获。 |
+| `"cycle_boundary": "reserved"` | 上游写入下游预留行，新入口从上一段的物理容量之后追加。当前批次超出追加区时选择扩容直写图，保留已冻结的全部成员。 |
+
+两种直写路径使用 dense Qwen3 的无偏置残差算子、矩阵乘指定输出与原地 TP 归约。使用前按本文的 `decode_boundary/build.py` 构建并安装 `edge_cloud_norm_out.so`。固定区方案在主机按有效行号恢复 B 的逻辑输出顺序。扩容图每段最多新增“本段逻辑容量减一”行，物理容量须能放入保留 KV 页和云端 token 工作区。完成日志的 `cycle_boundary` 与 `physical_rows` 是该轮实际选择的图路径和物理行数。输入设备搬运、算子内部工作区、TP 通信和最后的设备到主机回传另行计量。

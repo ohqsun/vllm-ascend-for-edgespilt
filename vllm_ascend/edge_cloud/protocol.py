@@ -39,8 +39,14 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     compact_continuations: bool = False
     early_a2: bool = False
     frozen_cycle_graph: bool = False
+    cycle_boundary: Literal["masked", "exact", "reserved"] = "masked"
+    cycle_exact_shapes: tuple[tuple[int, ...], ...] = ()  # Row counts from first stage through B.
 
     def __post_init__(self):
+        if self.cycle_boundary != "masked" and not self.frozen_cycle_graph:
+            raise ValueError("direct cycle boundaries require frozen_cycle_graph")
+        if (self.cycle_boundary == "exact") != bool(self.cycle_exact_shapes):
+            raise ValueError("supply cycle_exact_shapes only for exact cycle boundaries")
         if self.frozen_cycle_graph:
             if self.graph_shapes or self.early_a2 or self.decode_workspace == "direct":
                 raise ValueError("whole-cycle replay owns graph selection and segment boundaries")
@@ -93,6 +99,12 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             if (not lengths or len(lengths) > min(self.sequences[-1], self.decode_limits[-1])
                     or any(n < 1 or n > self.max_model_len for n in lengths)):
                 raise ValueError("decode graph shapes must fit batch and context limits")
+        for shape in self.cycle_exact_shapes:
+            first = len(self.cuts) - len(shape)
+            if (not shape or first < 0 or any(b < a for a, b in zip(shape, shape[1:]))
+                    or any(not 1 <= n <= min(self.sequences[s], self.decode_limits[s])
+                           for s, n in enumerate(shape, first))):
+                raise ValueError("exact cycle shapes must be valid nondecreasing suffix row counts")
 
     @classmethod
     def load(cls, path: str) -> "Layout":

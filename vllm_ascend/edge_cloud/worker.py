@@ -56,6 +56,7 @@ class Running:
     skipped_rows: int = 0
     fence: torch.npu.Event | None = None
     cycle_timing: tuple = ()
+    output_rows: list[int] | None = None
 
 
 class SegmentWorker(NPUWorker):
@@ -541,13 +542,36 @@ class SegmentWorker(NPUWorker):
 
     @torch.inference_mode()
     def capture_cycles(self):
-        from .cycle_graph import CycleGraph
+        from .cycle_graph import CycleGraph, expanded_capacities
         with set_current_vllm_config(self.vllm_config):
-            self.cycles = {s: CycleGraph(self, s) for s in range(self.layout.b + 1)}
+            mode = self.layout.cycle_boundary
+            if mode != "masked":
+                torch.ops.load_library(str(Path(__file__).with_name("edge_cloud_norm_out.so")))
+            self.cycles = {}
+            self.shape_cycles = {}
+            self.expanded_cycles = {}
+            self.cycle_serial = 0
+            for s in range(self.layout.b + 1):
+                cap = CycleGraph(self, s, boundary="reserved" if mode == "reserved" else "masked")
+                self.cycles[s] = cap
+                if mode == "reserved" and len(cap.sizes) > 1 and max(cap.sizes[:-1]) > 1:
+                    self.expanded_cycles[s] = CycleGraph(self, s, expanded_capacities(cap.sizes), "reserved")
+            for shape in sorted(set(self.layout.cycle_exact_shapes)):
+                self.shape_cycles[shape] = CycleGraph(self, len(self.cycles) - len(shape), shape, "exact")
 
     @torch.inference_mode()
     def launch_cycle(self, commands):
-        cap = self.cycles[commands[0][0].stage]
+        from .cycle_graph import fits_reserved
+        first = commands[0][0].stage
+        cap = self.cycles[first]
+        if self.layout.cycle_boundary != "masked":
+            counts = tuple(a.rows for a, _ in commands)
+            if self.layout.cycle_boundary == "exact":
+                cap = self.shape_cycles.get(counts, cap)
+            elif not fits_reserved(counts, cap.sizes):
+                cap = self.expanded_cycles[first]
+        # Upload broadcasts and graph collectives use the same TP communicator.
+        self.upload.synchronize()
         with torch.npu.stream(self.compute):
             before, staged, done = event(), event(), event()
             before.record()
@@ -556,15 +580,17 @@ class SegmentWorker(NPUWorker):
             cap.graph.replay()
             done.record()
             cap.replays += 1
+            self.cycle_serial += 1
             cap.mark(-1)
             anchored = event()
             anchored.record()
+        anchored.synchronize()
         host = None
         with torch.npu.stream(self.download):
             self.download.wait_event(anchored)
             cap.host_ticks.copy_(cap.ticks, non_blocking=True)
             if self.rank == 0:
-                n = commands[-1][0].rows
+                n = cap.output_rows[-1] + 1 if cap.output_rows else commands[-1][0].rows
                 host = self._to_host(tuple(t[:n] for t in cap.output))
             safe = event()
             safe.record()
@@ -574,7 +600,8 @@ class SegmentWorker(NPUWorker):
                 staged, staged, done, safe if final else done, host if final else None,
                 tuple(refs) if final else (), -1, "acl/cycle",
                 ((before, staged),) if i == 0 else (), fence=safe,
-                cycle_timing=(i, cap.host_ticks, anchored, cap.replays))
+                cycle_timing=(i, cap.host_ticks, anchored, self.cycle_serial, cap.boundary, cap.sizes),
+                output_rows=cap.output_rows if final else None)
 
     def _ready(self, key):
         item = self.running[key]
@@ -597,7 +624,7 @@ class SegmentWorker(NPUWorker):
         metrics = {}
         available_ns = end_ns + round(item.end.elapsed_time(item.safe) * 1e6) if item.safe is not item.end else end_ns
         if item.cycle_timing:
-            i, ticks, anchored, serial = item.cycle_timing
+            i, ticks, anchored, serial, boundary, sizes = item.cycle_timing
             # The 910B system counter runs at 50 MHz. Bracket the outside
             # reference marker on the same stream; keep its uncertainty.
             bracket = round(item.end.elapsed_time(anchored) * 1e6)
@@ -607,7 +634,8 @@ class SegmentWorker(NPUWorker):
             s, e = ref_ns + (a-ref_tick)*20, ref_ns + (b-ref_tick)*20
             if not (0 < a < b <= ref_tick and start_ns-bracket-200000 <= s <= e <= end_ns+bracket+200000):
                 raise RuntimeError(f"ACL device stamps outside replay: {a}, {b}, {ref_tick}, {s-start_ns}, {e-end_ns}")
-            metrics.update(graph_serial=serial, graph_stage_index=i, replay_start_ns=start_ns,
+            metrics.update(cycle_boundary=boundary, physical_rows=sizes[i],
+                           graph_serial=serial, graph_stage_index=i, replay_start_ns=start_ns,
                            replay_end_ns=end_ns, marker_error_ns=bracket//2)
             start_ns, end_ns, duration = s, e, (e-s)/1e6
             if item.safe is item.end:
@@ -634,7 +662,8 @@ class SegmentWorker(NPUWorker):
             "layout_ms": item.start.elapsed_time(item.packed),
             "graph_staging_ms": sum(a.elapsed_time(b) for a, b in item.graph_copies),
             "clock_error_ns": self.timer.error_ns, "mode": item.mode,
-            "frames": self.frames(item.host) if item.host is not None else None,
+            "frames": self.frames(item.host[:, item.output_rows] if item.output_rows else item.host)
+            if item.host is not None else None,
         }
 
     def _edge_units(self, items):
