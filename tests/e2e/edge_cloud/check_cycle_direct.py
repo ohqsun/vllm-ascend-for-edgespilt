@@ -42,7 +42,8 @@ def profile_replay(worker, destination):
         # Only replay is inside the capture window. Input staging and D2H are outside.
         with profiler.profile(
             activities=[profiler.ProfilerActivity.CPU, profiler.ProfilerActivity.NPU],
-            on_trace_ready=profiler.tensorboard_trace_handler(str(Path(destination)/f"rank{worker.rank}")),
+            on_trace_ready=profiler.tensorboard_trace_handler(str(Path(destination)/f"rank{worker.rank}"),
+                                                             analyse_flag=False),
             experimental_config=profiler._ExperimentalConfig(profiler_level=profiler.ProfilerLevel.Level1),
         ):
             cap.graph.replay()
