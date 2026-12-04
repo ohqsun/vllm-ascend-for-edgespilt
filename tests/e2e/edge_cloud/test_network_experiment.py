@@ -73,12 +73,14 @@ def trial_order(traces, delay, repeats, timeline):
 
 async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
                   traces, expected, tokenizer, delay, repeats, timeline, output_tokens, schedule=None):
+    endpoints = [edge_addr] * 4 if isinstance(edge_addr, str) else edge_addr
+    edge_routes = [f"edge{i}={addr}" for i, addr in zip(range(1, 5), endpoints, strict=True)]
     for name, trace, one_way in (schedule or trial_order(traces, delay, repeats, timeline)):
         directory = root / "trials" / backend / name
         directory.mkdir(parents=True)
         offsets = [p.stat().st_size for p in event_paths]
         args = Namespace(backend=backend, trace=trace, model="qwen-network",
-                         edge=[f"edge{i}={edge_addr}" for i in range(1, 5)],
+                         edge=edge_routes,
                          native_url=f"http://127.0.0.1:{link_port}/v1")
         link = DelayLink(target_port, one_way, link_port,
                          trace_path=directory / "link-chunks.jsonl" if timeline else None)
