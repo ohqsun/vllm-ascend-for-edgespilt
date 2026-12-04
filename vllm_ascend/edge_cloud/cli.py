@@ -45,8 +45,10 @@ def build_parser():
     edge.add_argument("--cuts", type=int, nargs="+", required=True,
                       help="Supported prefix depths (counts of completed layers)")
     edge.add_argument("--prefill-chunk", type=int, help="Additional per-chunk token limit")
-    edge.add_argument("--edge-prefix-batch", type=int, default=1, help="Maximum requests per same-cut prefix call")
-    edge.add_argument("--edge-tail-batch", type=int, default=1, help="Maximum ready requests per final-layer call")
+    edge.add_argument("--edge-batching", action="store_true",
+                      help="Batch ready same-cut prefixes and returned final-layer requests (up to 16 each)")
+    edge.add_argument("--edge-prefix-batch", type=int, help="Override maximum requests per same-cut prefix call")
+    edge.add_argument("--edge-tail-batch", type=int, help="Override maximum ready requests per final-layer call")
     cloud.add_argument("--lease-seconds", type=float, default=120)
     cloud.add_argument("--ingress-batch", type=int, default=1,
                        help="Maximum immediately available messages consumed before scheduling (default: 1)")
@@ -54,8 +56,22 @@ def build_parser():
     return parser
 
 
+def parse_args(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.role == "edge":
+        default_limit = 16 if args.edge_batching else 1
+        if args.edge_prefix_batch is None:
+            args.edge_prefix_batch = default_limit
+        if args.edge_tail_batch is None:
+            args.edge_tail_batch = default_limit
+        if min(args.edge_prefix_batch, args.edge_tail_batch) < 1:
+            parser.error("edge batch limits must be positive")
+    return args
+
+
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    args = parse_args(argv)
     if args.role == "replay":
         from vllm_ascend.edge_cloud.replay import replay
         asyncio.run(replay(args))
