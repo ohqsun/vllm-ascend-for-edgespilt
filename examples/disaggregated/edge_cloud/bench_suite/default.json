@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "name": "2468-16x1024",
+  "model": "/case/models/Qwen3-0.6B",
+  "dtype": "float16",
+  "memory_fraction": 0.9,
+  "client_cuts": [2, 4, 6, 8],
+  "edge_groups": [{"device": 0, "cuts": [2,8]}, {"device": 1, "cuts": [4,6]}],
+  "cloud_devices": [2,3,4,5],
+  "layout": {"cuts": [2,4,6,8], "tokens": [16,32,48,64], "sequences": [4,8,12,16], "reserve_tokens": 4, "blocks": 513, "block_size": 128, "max_model_len": 2048, "inflight": 2},
+  "workload": {"requests_per_client": [4,4,4,4], "prompt_tokens": 1024, "output_tokens": 1024, "wave_interval_ms": 100, "slot_interval_ms": 2},
+  "one_way_ms": [10],
+  "warmup_tokens": 16,
+  "repeats": 2,
+  "timeout_s": 1800,
+  "cases": [
+    {"id": "masked", "backend": "fixed-ab", "cloud_layout": {"frozen_cycle_graph": true, "cycle_boundary": "masked"}, "prefix_batch": 16, "tail_batch": 16},
+    {"id": "native", "backend": "native", "native_mode": "eager"}
+  ]
+}

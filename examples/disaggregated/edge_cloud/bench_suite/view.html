@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>端云推理 · 实验时间线</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f4;color:#183c3b;font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1520px;margin:auto;padding:clamp(14px,3vw,44px)}header{border-top:5px solid #126258;padding:20px 0 12px}
+h1{font-size:clamp(26px,4vw,40px);letter-spacing:-.04em;margin:0}h2{font-size:20px;margin:0 0 10px}
+p{margin:7px 0;color:#425f60}section,details{background:white;border:1px solid #cbdad7;border-radius:8px;padding:clamp(10px,2vw,22px);margin:12px 0}
+.bar{display:flex;flex-wrap:wrap;align-items:end;gap:9px 14px;margin:9px 0}.bar label{display:grid;gap:3px;font-size:13px;color:#395b58}
+input,select,button{font:inherit;border:1px solid #90ada8;border-radius:5px;padding:5px 9px;background:white;color:#204e4b;max-width:100%;min-width:0}
+button{cursor:pointer}button:hover,button:focus-visible{background:#e3f2ec}button:disabled{opacity:.45;cursor:default}input[type=number]{width:110px}
+canvas{display:block;width:100%;touch-action:none}#overview{height:48px}#tracks{height:80px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto;font:13px/1.55 Consolas,monospace;background:#f5f8f7;padding:12px}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%}td,th{border-bottom:1px solid #e2e9e6;padding:5px 9px;text-align:right}td:first-child,th:first-child{text-align:left}.scroll{overflow:auto}
+#messages{white-space:pre-line;color:#8b4621}#window{font-variant-numeric:tabular-nums}summary{cursor:pointer;font-weight:600}.hidden{display:none}
+textarea{width:100%;min-height:24em;font:13px/1.5 Consolas,monospace;padding:12px;border:1px solid #90ada8;border-radius:5px}
+</style><main>
+<header><h1>端云推理实验时间线</h1><p>每次实测回放独立计时，从首个请求提交到最后一个 token。选择两个回放可在同一毫秒轴上对照。</p></header>
+<section><h2>载入实验</h2><div class="bar"><label>本地结果，可多选或分次追加<input id="files" type="file" multiple accept=".json,.gz,.gzip"></label>
+<button id="clear">清空已载入文件</button></div><p id="feedback" role="status">请选择 .timeline.json.gz 或未压缩的时间线 JSON。</p>
+<div class="bar"><label>主回放<select id="run"></select></label><label>对照回放<select id="ref"></select></label></div>
+<p id="messages" role="alert"></p><p id="comparison"></p></section>
+<details><summary>编辑下一次测试的配置</summary>
+<p>可以修改模型路径、设备编号、切点和逐段容量、请求分布、生成长度、单向延迟、重复次数和执行策略。下载 JSON 后在测试机运行 bench run。设备号使用测试进程可见的编号。</p>
+<div class="bar"><label>读取已有配置<input type="file" id="openConfig" accept=".json"></label><button id="saveConfig">下载当前配置</button></div>
+<label for="editor">实验配置 JSON</label><textarea id="editor" spellcheck="false"></textarea><p id="cfgmsg" role="status"></p></details>
+<div id="work" class="hidden">
+<section><h2>资源泳道</h2>
+<div class="bar"><button id="all">全程</button><button id="first">至首 token</button><button id="gap">最大内部空档</button><button id="plus">放大</button><button id="minus">缩小</button>
+<label>主回放实际轮次 / 批次<select id="cycle"></select></label><button id="locate">定位该轮</button>
+<label>计算相位<select id="phase"><option value="all">全部</option><option value="prefill">prefill</option><option value="mixed">mixed</option><option value="decode">decode</option></select></label></div>
+<p id="window"></p><canvas id="overview" aria-label="拖选整轮时间范围"></canvas><canvas id="tracks" tabindex="0" aria-label="交互式资源时间线"></canvas>
+<p>拖动总览框选，拖动泳道平移，滚轮缩放。点击有色区间或队列可查看明细。灰色表示该回放已结束。相位筛选应用于带相位记录的事件。</p></section>
+<section><h2>事件与请求</h2><pre id="event">点击泳道中的区间查看原始字段和成员。</pre><div class="bar"><label>回放<select id="side"></select></label><label>请求<select id="request"></select></label>
+<label>工作步（从 0 起）<input id="step" type="number" min="0" value="0"></label><button id="focus">定位请求步</button></div><pre id="waterfall"></pre></section>
+<section><h2>本轮指标</h2><div class="scroll"><table id="metrics"></table></div>
+<p>TTFT 从客户端实际提交计至首个 token。ITL 统计同一请求相邻 token 的到达间隔，P95 取最近秩。累计云时间按层段累计；覆盖时间按 TP 组区间取并集。内部空档是首末设备事件之间未被云层段覆盖的区间。</p></section>
+<details><summary>实验配置与计时来源</summary><p>云层段和 rank 来自校时后的设备事件。端侧 RPC 和云侧提交是主机观测的调用跨度，可能包含等待。代理区间从读取分块到写出，包含配置的单向延迟。原生主机调度缺少起止打点。</p><pre id="config"></pre></details>
+</div></main><script id="preset" type="application/json">/* DEFAULT_CONFIG */</script><script>/* TIMELINE */</script><script>/* CONTROLS */</script></html>

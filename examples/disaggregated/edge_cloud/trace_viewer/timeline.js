@@ -33,9 +33,10 @@
         const split=d.backend==="fixed-ab", lanes=[], by={}, cols=Object.fromEntries(d.step_columns.map((v,i)=>[v,i]));
         const add=(key,a)=>{(by[key] ||= []).push(a);};
         d.actions.forEach((a,j)=>{
-            add(a.stage,{s:a.start,e:a.end,kind:"action",idx:j,color:colors[a.stage],phase:a.phase});
+            const color=colors[a.stage] || "#36848a";
+            add(a.stage,{s:a.start,e:a.end,kind:"action",idx:j,color,phase:a.phase});
             if(!hostLanes && split && a.freeze>a.prep) add("prep",{s:a.prep,e:a.freeze,kind:"prep",idx:j,color:colors.prep,phase:a.phase});
-            if(ranks) a.ranks.forEach((r,i)=>add("rank"+i,{s:r[0],e:r[1],kind:"rank",rank:i,idx:j,color:colors[a.stage],phase:a.phase}));
+            if(ranks) a.ranks.forEach((r,i)=>add("rank"+i,{s:r[0],e:r[1],kind:"rank",rank:i,idx:j,color,phase:a.phase}));
         });
         if(split) {
             const kv=[],uploads=[];
@@ -73,7 +74,7 @@
         const stages = split ? d.cuts.map((cut,i) => {
             const last = i === d.cuts.length - 1;
             const stage = last ? "B" : "A" + (i + 1);
-            const end = last ? (d.model_depth ?? 28) - 1 : d.cuts[i + 1];
+            const end = last ? (d.model_depth ? d.model_depth - 1 : "L−1") : d.cuts[i + 1];
             return [stage, stage + " · 第 " + (cut + 1) + "–" + end + " 层"];
         }) : [["forward","原生 · forward"],["sample","原生 · sample"]];
         for(const [stage,label] of stages) lanes.push(intervalLane(label,by[stage]||[],"span"));
@@ -83,7 +84,7 @@
         lanes.push({type:"curve",title:"客户端 · 在途数",data:d.client_pending,series:1,height:32,description:"已提交、尚未收到最后一个 token 的请求"});
         for(const l of lanes) {
             l.backend=d.backend;
-            if(l.type==="curve") l.maximum=Math.max(1,...l.data.map(p=>Math.max(...p.slice(1))));
+            if(l.type==="curve") l.maximum=l.data.reduce((peak,p)=>Math.max(peak,...p.slice(1)),1);
         }
         return lanes;
     }
@@ -246,7 +247,7 @@
                     const pts=l.data, begin=Math.max(0,upper(pts,this.lo,p=>p[0])-1),end=upper(pts,this.hi,p=>p[0]);
                     for(let j=1;j<=l.series;j++){
                         const yy=n=>y+l.height-4-(l.height-8)*n/l.maximum;
-                        ctx.strokeStyle=l.series===1&&!l.queue?colors.pending:cutColors[j-1];ctx.lineWidth=1.3;ctx.beginPath();
+                        ctx.strokeStyle=l.series===1&&!l.queue?colors.pending:cutColors[(j-1)%cutColors.length];ctx.lineWidth=1.3;ctx.beginPath();
                         let prev=0;ctx.moveTo(left,yy(prev));
                         for(let i=begin;i<end;i++){const p=pts[i],x=Math.max(left,this.x(p[0]));ctx.lineTo(x,yy(prev));prev=p[j];ctx.lineTo(x,yy(prev));}
                         ctx.lineTo(left+plot,yy(prev));ctx.stroke();
@@ -284,7 +285,7 @@
                 this.overImage=document.createElement("canvas");this.overImage.width=Math.ceil(plot);this.overImage.height=24;
                 const c=this.overImage.getContext("2d");
                 for(const [bi,b] of this.active.entries()){
-                    const spans=this.pair[b].actions.map(a=>({s:a.start,e:a.end,color:colors[a.stage]})).sort((x,z)=>x.s-z.s);
+                    const spans=this.pair[b].actions.map(a=>({s:a.start,e:a.end,color:colors[a.stage]||"#36848a"})).sort((x,z)=>x.s-z.s);
                     pixels(c,spans,0,spans.length,0,this.max,0,plot,1+bi*10,8,"all");
                 }
             }
