@@ -9,7 +9,7 @@ OUTPUT_TOKENS = 8
 WAVE_INTERVAL_MS = {"4rps": 1000, "40rps": 100}
 
 
-def write_traces(directory, tokenizer, cuts, *, prompt_tokens=None, output_tokens=OUTPUT_TOKENS, rates=None):
+def sequence_prompts(tokenizer, prompt_tokens=None):
     prompts = []
     if prompt_tokens is not None:
         context = tokenizer.encode(
@@ -28,6 +28,11 @@ def write_traces(directory, tokenizer, cuts, *, prompt_tokens=None, output_token
             ids = (context * (remaining // len(context) + 1))[:remaining] + suffix
             text = tokenizer.decode(ids)
         prompts.append({"text": text, "prompt_ids": ids, "next_integer": start + 4 * stride})
+    return prompts
+
+
+def write_traces(directory, tokenizer, cuts, *, prompt_tokens=None, output_tokens=OUTPUT_TOKENS, rates=None):
+    prompts = sequence_prompts(tokenizer, prompt_tokens)
     traces, expected = {}, {}
     for rate in WAVE_INTERVAL_MS if rates is None else rates:
         interval = WAVE_INTERVAL_MS[rate]

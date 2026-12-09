@@ -72,9 +72,9 @@ def trial_order(traces, delay, repeats, timeline):
 
 
 async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
-                  traces, expected, tokenizer, delay, repeats, timeline, output_tokens, schedule=None):
+                  traces, expected, tokenizer, delay, repeats, timeline, output_tokens, schedule=None, timeout=None):
     endpoints = [edge_addr] * 4 if isinstance(edge_addr, str) else edge_addr
-    edge_routes = [f"edge{i}={addr}" for i, addr in zip(range(1, 5), endpoints, strict=True)]
+    edge_routes = [f"edge{i}={addr}" for i, addr in enumerate(endpoints, 1)]
     for name, trace, one_way in (schedule or trial_order(traces, delay, repeats, timeline)):
         directory = root / "trials" / backend / name
         directory.mkdir(parents=True)
@@ -92,17 +92,19 @@ async def measure(backend, target_port, link_port, edge_addr, event_paths, root,
         gc.disable()
         try:
             async with link:
-                result = await asyncio.to_thread(replay_in_thread, args, 1800 if timeline else 300)
+                result = await asyncio.to_thread(replay_in_thread, args, timeout or (1800 if timeline else 300))
         finally:
             if was_enabled:
                 gc.enable()
             save(directory / "link.json", link.report())
         rows = result["requests"]
-        ids = {json.loads(line)["request"] for line in trace.read_bytes().splitlines()}
+        workload = [json.loads(line) for line in trace.read_bytes().splitlines() if line.strip()]
+        limits = {r["request"]: r["max_tokens"] for r in workload}
+        ids = set(limits)
         assert len(rows) == len(ids) and {r["request"] for r in rows} == ids
         for row, output in zip(rows, tokenizer.batch_decode([r["tokens"] for r in rows],
                                                             skip_special_tokens=True), strict=True):
-            assert len(row["tokens"]) == output_tokens
+            assert len(row["tokens"]) == (output_tokens or limits[row["request"]])
             match = re.match(r"\s*([+-]?\d+)\b", output)
             row["text"] = output
             row["expected_integer"] = expected[row["request"]]

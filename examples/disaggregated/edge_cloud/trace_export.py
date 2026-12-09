@@ -260,6 +260,11 @@ class Trace:
                 "inherited": action["inherited"], "members": members, "ranks": ranks,
                 "prep": self.ms(plan["prep_ns"]), "freeze": self.ms(plan["freeze_ns"]),
                 "submit": self.ms(plan["v_ns"]), "available": self.ms(record["f_ns"]),
+                "group_submit": bool(plan.get("cycle_graph")),
+                "replay_start": [self.ms(r["replay_start_ns"]) for r in record["ranks"]]
+                if all(r.get("replay_start_ns") is not None for r in record["ranks"]) else None,
+                "serial": [r.get("graph_serial") for r in record["ranks"]] if plan.get("cycle_graph") else None,
+                "returned": self.ms(plan["launch_return_ns"]) if plan.get("launch_return_ns") is not None else None,
                 "retire": self.ms(record["omega_ns"]), "reserved_tokens": plan.get("reserved_tokens"),
                 "protected_prefill": protected_prefill,
                 "kv_pages": plan.get("kv_pages"), "layout_bytes": record.get("layout_bytes"),
@@ -471,7 +476,7 @@ def split_observations(trace, gaps):
     )
 
 
-def export_trial(root, directory, design):
+def export_trial(root, directory, design, *, edge_paths=None):
     result = read_json(directory / "result.json")
     backend = result["backend"]
     if backend != directory.parent.name or backend not in ("fixed-ab", "native"):
@@ -480,7 +485,8 @@ def export_trial(root, directory, design):
     cuts, tp = design["layout"]["cuts"], design["tp"]
     trace = Trace(result)
     if split:
-        trace.edge_events(root / "edge.jsonl")
+        for path in edge_paths or [root / "edge.jsonl"]:
+            trace.edge_events(path)
         trace.split_events(directory / "cloud.jsonl", cuts, tp)
     else:
         trace.native_events(directory, tp)
