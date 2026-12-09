@@ -2,6 +2,8 @@
 
 本分支是 vLLM-Ascend v0.23.0.post1 的独立实验实现，使用原生 vLLM 0.23.0。下面的命令在目标 Linux 环境中执行。首个数值验收对象是未量化的 Qwen3-0.6B，端侧使用一张 A2/A3，云侧使用一张或同一台主机上的固定 HCCL 张量并行组。四个入口按已完成的层数编号。会话在所有 prefill 块和 decode 步使用同一入口。
 
+统一测试入口支持通过 JSON 配置负载、设备、切点、端侧合批、图策略和对照条件。每次正式回放可导出为独立文件，在同一张离线网页中查看与对比。[测试脚本与时间线使用说明](bench_suite/README.md)
+
 ## 环境和文件
 
 在每台参与推理的机器上准备相同内容的 safetensors 模型目录。使用与硬件匹配的 v0.23.0.post1 官方开发镜像或等价工具链。在官方环境内，从本分支安装插件。下面假设项目挂载在 `/workspace/202611_cloud_layered`，模型挂载在 `/models/Qwen3-0.6B`。环境版本和容器设备映射见[官方安装文档](https://docs.vllm.ai/projects/ascend/en/v0.23.0/installation.html)。
