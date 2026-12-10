@@ -25,6 +25,8 @@ python -m examples.disaggregated.edge_cloud.bench run experiment.json runs/exper
 | one_way_ms | 可填多个单向延迟，如 [0,5,10]。两个方向各施加一次。异构走端服务到云服务的 TCP 转发，原生走客户端到原生服务的 HTTP 转发；两者的协议与消息数量不同。 |
 | warmup_tokens / repeats / timeout_s | 每个活跃客户端取一条预热请求，预热的单向延迟为 0；warmup_tokens 为 0 时跳过。每个正式延迟值都运行 repeats 次。timeout_s 是单次回放超时。 |
 | cases | 每个条件有唯一 id。fixed-ab 可配置 cloud_layout、prefix_batch、tail_batch、ingress_batch、prefill_chunk。端侧两个 batch 默认都是 1。native 可选 native_mode 为 eager 或 graph。 |
+
+要比较整轮图的两种回收方式，可复制同一个 fixed-ab 条件，在第二个条件的 `cloud_layout` 中增加 `"retire_cycle_together": true`。该选项默认关闭，适用于 `frozen_cycle_graph=true`、`fuse_upload_progress=false`。开启时，每个纯 decode 图轮使用一次 TP 集合 RPC，等待各 rank 的最终拷回事件并取回有序的逐段记录及 B 输出。含 prefill 的轮次仍走逐段执行和回收。
 | model / dtype / memory_fraction | 全部条件共享的模型目录、计算精度和显存比例。原生连续组批使用公共 layout 的最终段 token 与序列上限。单独放大异构上限时请记录这项对照差异。 |
 
 下面的 cases 可在同一个实验中比较逐段、整轮掩码图和原生。精确形状图与预留行图使用现有服务的 cycle_boundary 和 cycle_exact_shapes 配置。

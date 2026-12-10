@@ -51,6 +51,7 @@ class Cloud:
         self.awaiting_launch = False
         self.next_prefix = None
         self.frozen = deque()
+        self.cycle_to_retire = ()
         self.start_receipt = None
         self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
@@ -273,6 +274,8 @@ class Cloud:
                     submitted = time.monotonic_ns()
                     self.engine.rpc("launch_cycle", commands)
                     returned = time.monotonic_ns()
+                    if self.layout.retire_cycle_together:
+                        self.cycle_to_retire = tuple((a.cycle, a.stage) for a, _ in commands)
                     for (a, tables), (_, decision) in zip(commands, plan, strict=True):
                         self.inflight[a.cycle, a.stage] = a
                         self.observe("plan", action=a, prep_ns=prep_ns, freeze_ns=frozen,
@@ -336,6 +339,13 @@ class Cloud:
 
     def retire(self, sock):
         if not self.inflight:
+            return
+        if self.cycle_to_retire:
+            keys = self.cycle_to_retire
+            ranks = self.engine.rpc("retire_cycle", keys)
+            for key, reports in zip(keys, zip(*ranks, strict=True), strict=True):
+                self.complete(sock, key, reports)
+            self.cycle_to_retire = ()
             return
         keys = list(self.inflight)
         ranks = self.engine.rpc("poll", keys)

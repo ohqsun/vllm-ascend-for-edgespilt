@@ -610,6 +610,12 @@ class SegmentWorker(NPUWorker):
     def poll(self, keys):
         return [key for key in keys if self._ready(key)]
 
+    def retire_cycle(self, keys):
+        # launch_cycle gives every stage the same fence, recorded after the
+        # graph timestamps and rank-zero B output have reached host memory.
+        self.running[keys[-1]].fence.synchronize()
+        return [self.retire(key) for key in keys]
+
     def retire(self, key):
         item = self.running.pop(key)
         if item.slot >= 0:
