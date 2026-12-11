@@ -42,8 +42,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     cycle_boundary: Literal["masked", "exact", "reserved"] = "masked"
     cycle_exact_shapes: tuple[tuple[int, ...], ...] = ()  # Row counts from first stage through B.
     retire_cycle_together: bool = False
+    recheck_before_freeze: bool = False
 
     def __post_init__(self):
+        if self.recheck_before_freeze and not self.frozen_cycle_graph:
+            raise ValueError("pre-freeze readiness checks require frozen_cycle_graph")
         if self.retire_cycle_together and (not self.frozen_cycle_graph or self.fuse_upload_progress):
             raise ValueError("joint cycle retirement requires whole-cycle graphs and separate ingress progress")
         if self.cycle_boundary != "masked" and not self.frozen_cycle_graph:

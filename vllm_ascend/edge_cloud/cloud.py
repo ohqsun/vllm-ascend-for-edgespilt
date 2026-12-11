@@ -44,6 +44,7 @@ class Cloud:
         self.sessions: dict[str, Admission] = {}
         self.waiting: dict[str, Admission] = {}
         self.uploads = {}
+        self.last_upload_batch = ()
         self.upload_futures = []
         self.launch_futures = {}
         self.pending_ingress = []
@@ -148,6 +149,8 @@ class Cloud:
     def submit_inputs(self, staged):
         if not staged:
             return
+        if self.layout.recheck_before_freeze:
+            self.last_upload_batch = tuple(unit for unit, _ in staged)
         if self.layout.fuse_upload_progress:
             self.pending_ingress.extend(staged)
             self.uploads.update((unit.request, unit) for unit, _ in staged)
@@ -175,7 +178,9 @@ class Cloud:
         staged.clear()
 
     def receive_available(self, sock):
-        staged = [] if self.ingress_batch > 1 or self.layout.overlap_uploads or self.layout.trace_upload else None
+        stage_inputs = (self.ingress_batch > 1 or self.layout.overlap_uploads
+                        or self.layout.trace_upload or self.layout.recheck_before_freeze)
+        staged = [] if stage_inputs else None
         spans = [] if self.layout.trace_upload else None
         for _ in range(self.ingress_batch):
             try:
@@ -229,15 +234,17 @@ class Cloud:
                 pending.append(item)
         self.submit_inputs(pending)
 
-    def ready(self, ranks=None):
+    def ready(self, ranks=None, requests=None):
         if not self.uploads:
             self.finish_upload_commands()
             return
         method = "input_ready_traced" if self.layout.trace_upload else "input_ready"
-        if ranks is None or any(any(r not in rank for rank in ranks) for r in self.uploads):
-            ranks = self.engine.rpc(method, list(self.uploads))
+        if requests is None:
+            requests = list(self.uploads)
+        if ranks is None or any(any(r not in rank for rank in ranks) for r in requests):
+            ranks = self.engine.rpc(method, requests)
         self.finish_upload_commands()
-        for r in list(self.uploads):
+        for r in requests:
             if all(r in rank for rank in ranks):
                 unit = self.uploads.pop(r)
                 stamps = [rank[r] for rank in ranks]
@@ -256,6 +263,18 @@ class Cloud:
             future.result()
         self.upload_futures.clear()
 
+    def recheck_latest_batch(self):
+        # Only this controller mutates uploads. Ignore cancelled or replaced steps.
+        pending = [u for u in self.last_upload_batch if self.uploads.get(u.request) is u]
+        self.last_upload_batch = ()
+        if not pending:
+            return None
+        started = time.monotonic_ns()
+        self.ready(requests=[u.request for u in pending])
+        ended = time.monotonic_ns()
+        return dict(start_ns=started, end_ns=ended, pending=[(u.request, u.step) for u in pending],
+                    offered=[(u.request, u.step) for u in pending if u.request not in self.uploads])
+
     def dispatch(self, *, early_a2=False):
         if self.awaiting_launch or len(self.inflight) >= self.layout.inflight:
             return
@@ -264,10 +283,13 @@ class Cloud:
             if not self.frozen:
                 if self.inflight:
                     return
+                check = self.recheck_latest_batch() if self.layout.recheck_before_freeze else None
                 plan = self.plan.freeze_cycle()
+                frozen = time.monotonic_ns()
+                if check is not None:
+                    self.observe("freeze_recheck", cycle=plan[-1][0].cycle if plan else None, **check)
                 if not plan:
                     return
-                frozen = time.monotonic_ns()
                 if all(u.phase == "decode" for u in plan[-1][0].members):
                     commands = [(a, tuple(self.ledger.table(u, a.stage) for u in a.members))
                                 for a, _ in plan]
