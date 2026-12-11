@@ -14,8 +14,8 @@ def test_invalid_link_delay(delay):
         DelayLink(1234, delay)
 
 
-@pytest.mark.parametrize("delay", [0, 10])
-def test_bidirectional_delay_payload_and_half_close(delay, tmp_path):
+@pytest.mark.parametrize(("delay", "target"), [(0, None), (10, None), (0, "127.0.0.2")])
+def test_bidirectional_delay_payload_and_half_close(delay, target, tmp_path):
     async def check():
         async def echo(reader, writer):
             body = await reader.read()
@@ -24,9 +24,10 @@ def test_bidirectional_delay_payload_and_half_close(delay, tmp_path):
             writer.close()
             await writer.wait_closed()
 
-        async with await asyncio.start_server(echo, "127.0.0.1", 0) as server:
+        async with await asyncio.start_server(echo, target or "127.0.0.1", 0) as server:
             trace = tmp_path / "chunks.jsonl"
-            async with DelayLink(server.sockets[0].getsockname()[1], delay, trace_path=trace) as link:
+            destination = {"target_host": target} if target else {}
+            async with DelayLink(server.sockets[0].getsockname()[1], delay, trace_path=trace, **destination) as link:
                 data = bytes(range(251)) * 1100
                 reader, writer = await asyncio.open_connection("127.0.0.1", link.port)
                 start = time.monotonic_ns()

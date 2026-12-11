@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Delay both directions of a TCP link between local experiment processes."""
+"""Delay and trace a TCP link to a local or remote experiment service."""
 
 import argparse
 import asyncio
@@ -45,10 +45,11 @@ async def together(*coroutines):
 class DelayLink:
     """One fixed propagation delay per direction, with independent TCP flows."""
 
-    def __init__(self, target_port, one_way_ms, listen_port=0, trace_path=None):
+    def __init__(self, target_port, one_way_ms, listen_port=0, trace_path=None, *, target_host="127.0.0.1"):
         if not math.isfinite(one_way_ms) or one_way_ms < 0:
             raise ValueError("one-way delay must be finite and non-negative")
         self.target_port = target_port
+        self.target_host = target_host
         self.listen_port = listen_port
         self.delay_ns = round(one_way_ms * 1e6)
         self.upload, self.download = Direction(), Direction()
@@ -118,7 +119,7 @@ class DelayLink:
     async def connection(self, client, to_client):
         to_target = None
         try:
-            target, to_target = await asyncio.open_connection("127.0.0.1", self.target_port)
+            target, to_target = await asyncio.open_connection(self.target_host, self.target_port)
             self.connections += 1
             connection = self.connections
             await together(self.forward(client, to_target, self.upload, connection, "upload"),
@@ -141,7 +142,7 @@ class DelayLink:
 
 
 async def serve(args):
-    link = DelayLink(args.target_port, args.one_way_ms, args.listen_port)
+    link = DelayLink(args.target_port, args.one_way_ms, args.listen_port, target_host=args.target_host)
     try:
         async with link:
             print(f"Listening on 127.0.0.1:{link.port}", flush=True)
@@ -154,5 +155,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--listen-port", type=int, required=True)
     parser.add_argument("--target-port", type=int, required=True)
+    parser.add_argument("--target-host", default="127.0.0.1")
     parser.add_argument("--one-way-ms", type=float, required=True)
     asyncio.run(serve(parser.parse_args()))
