@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Teacher-force real token histories, compare variable/padded eager and two graph slots.
+"""Teacher-force real token histories and compare eager and independent graph slots.
 
 Run on the four cloud ranks in an isolated process. The test also loads the
 prefix and tail on TP4 so the three paths receive identical activation tensors.
@@ -220,6 +220,8 @@ def test_histories_on_rank(worker, sequences, positions):
                 padded, padded_logits = masked(w.cycles[first], False)
                 actual, actual_logits = masked(w.cycles[first], True)
                 other, other_logits = masked(w.next_cycles[first], True)
+                if w.layout.third_decode_slot:
+                    third, third_logits = masked(w.third_cycles[first], True)
                 repeated, repeat_logits = masked(w.cycles[first], True)
                 variable_repeat, dynamic_repeat_logits = eager()
                 padded_repeat, padded_repeat_logits = masked(w.cycles[first], False)
@@ -228,6 +230,10 @@ def test_histories_on_rank(worker, sequences, positions):
                            padded_repeat=compare(padded_repeat, padded),
                            vs_padded=compare(actual, padded), vs_dynamic=compare(actual, variable),
                            vs_second_slot=compare(actual, other), vs_repeat=compare(actual, repeated))
+                if w.layout.third_decode_slot:
+                    row["vs_third_slot"] = compare(actual, third)
+                    if actual_logits is not None:
+                        row["third"] = third_logits.argmax(-1).tolist()
                 if actual_logits is not None:
                     for key, logits in (("dynamic", dynamic_logits), ("padded", padded_logits),
                                         ("dynamic_again", dynamic_repeat_logits),
@@ -252,7 +258,7 @@ def test_histories_on_rank(worker, sequences, positions):
 
 @torch.inference_mode()
 def check_single_upload_on_rank(w, position):
-    """Use the last staged real query. Compare two slots and the wire outputs."""
+    """Use the last staged real query. Compare all slots and the wire outputs."""
     pages = w.layout.pages_per_full_context
     reports = []
     assert not w.inputs and not w.running
@@ -269,9 +275,10 @@ def check_single_upload_on_rank(w, position):
         w.drop_input(unit.request)
         assert not w.inputs and w.preplaced is None
         expected = None
-        for preplace in (False, True, True, False):
+        cases = (False, True, True, False) if w.layout.graph_slots == 2 else (False, True) * 3
+        for preplace in cases:
             cycle = w.cycle_serial + 1
-            slot = (cycle - 1) % 2
+            slot = (cycle - 1) % w.layout.graph_slots
             commands = [(Action(cycle, stage, (unit,), int(stage > first)), (table,))
                         for stage in range(first, w.layout.b + 1)]
             if w.layout.single_metadata_lookahead:
@@ -284,7 +291,7 @@ def check_single_upload_on_rank(w, position):
                 w.put_single_graph_input(unit, frames)
             else:
                 w.put_decode_ready(((unit, frames),))
-            selected = (w.next_cycles if slot else w.cycles)[first]
+            selected = w._graph_capture(cycle - 1, first)
             if w.layout.single_metadata_lookahead:
                 parts = w.single_cycle_result(commands)
                 assert parts[0]["single_metadata_hit"] is preplace
@@ -308,6 +315,74 @@ def check_single_upload_on_rank(w, position):
     return reports
 
 
+@torch.inference_mode()
+def check_pipeline_on_rank(w, position):
+    """Hold three independent steps, retire FIFO and check every wraparound.
+
+    Each suffix owns a separate real request and page range. Replay the
+    same query at the same position only after its previous fence. Each
+    suffix sees every physical slot exactly once in the pipelined pass.
+    """
+    assert w.layout.graph_slots == 3 and not w.running and not w.inputs
+    pages = w.layout.pages_per_full_context
+    frames = [w.frames(cap.banks[0].inputs[:, :1].contiguous().cpu()) for cap in w.cycles.values()]
+    assert len(frames) == 4
+    expected = {}
+    pending = []
+    results = []
+
+    def submit(first):
+        cycle = w.cycle_serial + 1
+        unit = Work(str(first), position, first, position, 1, "decode", True)
+        table = tuple(range(first * pages + 1, (first + 1) * pages + 1))
+        commands = [(Action(cycle, stage, (unit,), int(stage > first)), (table,))
+                    for stage in range(first, w.layout.b + 1)]
+        assert first not in [entry for entry, _, _ in pending]
+        w.put_inputs(((unit, frames[first]),))
+        w.launch_cycle(commands, notify=False)
+        pending.append((first, cycle, [(cycle, a.stage) for a, _ in commands]))
+        return commands
+
+    def consume():
+        depth = len(pending)
+        first, cycle, keys = pending.pop(0)
+        parts = w.retire_cycle(keys)
+        slot = parts[0]["graph_slot"]
+        assert slot == (cycle - 1) % 3
+        cap = w._graph_capture(cycle - 1, first)
+        entry = tuple(t[0].cpu() for t in cap.output)
+        wire = parts[-1]["frames"]
+        if first not in expected:
+            expected[first] = entry, wire
+            return
+        reference, reply = expected[first]
+        results.append(dict(first=first, cycle=cycle, slot=slot, depth=depth,
+                            start=parts[0]["tick_start"], end=parts[-1]["tick_end"],
+                            wire_identical=wire == reply,
+                            output_identical=all(torch.equal(a, b) for a, b in zip(reference, entry, strict=True))))
+
+    for first in range(4):
+        submit(first)
+        consume()
+    for index in range(12):
+        commands = submit(index % 4)
+        if len(pending) == 3:
+            if index == 2:
+                # The storage guard must run before staging, even if the NPU
+                # has already finished and only host retirement is pending.
+                try:
+                    w.launch_cycle(commands, notify=False)
+                except RuntimeError as exc:
+                    assert "live graph slot" in str(exc)
+                else:
+                    raise AssertionError("allowed a fourth unretired graph")
+            consume()
+    while pending:
+        consume()
+    assert not w.running and not w.inputs and len(results) == 12
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("model")
@@ -320,6 +395,7 @@ def main():
     parser.add_argument("--probe-report", type=Path, help="Also inspect a repeated trace prompt near a divergence")
     parser.add_argument("--single-upload-report", type=Path, help="Check the single-row direct H2D on both slots")
     parser.add_argument("--prepare-successor", action="store_true", help="Test checked next-position metadata")
+    parser.add_argument("--pipeline-report", type=Path, help="Check three concurrent decode captures")
     parser.add_argument("--probe-suffix", default="-task14")
     parser.add_argument("--probe-token", type=int, default=184, help="One-based output token in the trace")
     args = parser.parse_args()
@@ -337,7 +413,7 @@ def main():
                     decode_upload_receipt=bool(args.single_upload_report),
                     single_graph_upload=bool(args.single_upload_report),
                     cycle_notify=args.prepare_successor, single_session_result=args.prepare_successor,
-                    single_metadata_lookahead=args.prepare_successor)
+                    single_metadata_lookahead=args.prepare_successor, third_decode_slot=bool(args.pipeline_report))
     default_args = executor.EngineArgs
 
     def reference(**kwargs):
@@ -355,9 +431,16 @@ def main():
         if args.single_upload_report:
             direct = engine.engine.collective_rpc(check_single_upload_on_rank, args=(2046,))
             args.single_upload_report.write_text(json.dumps(direct, indent=2))
-            assert all(len(rank) == 16 for rank in direct)
+            assert all(len(rank) == 8 * layout.graph_slots for rank in direct)
             assert all(r["input_identical"] and r["output_identical"] and r["wire_identical"]
                        for rank in direct for r in rank)
+        if args.pipeline_report:
+            pipeline = engine.engine.collective_rpc(check_pipeline_on_rank, args=(2046,))
+            args.pipeline_report.write_text(json.dumps(pipeline, indent=2))
+            for rank in pipeline:
+                assert len({(r["first"], r["slot"]) for r in rank}) == 12
+                assert all(r["output_identical"] and r["wire_identical"] for r in rank)
+                assert all(a["end"] < b["start"] for a, b in zip(rank, rank[1:]))
         if args.kernel_report:
             kernels = engine.engine.collective_rpc(compare_kernels_on_rank)
             args.kernel_report.write_text(json.dumps(kernels, indent=2))
@@ -383,9 +466,13 @@ def main():
                 assert len(rank) == 12
                 for row in rank:
                     assert row["vs_padded"] == row["vs_second_slot"] == row["vs_repeat"] == 0
+                    if args.pipeline_report:
+                        assert row["vs_third_slot"] == 0
                     assert row["dynamic_repeat"] == row["padded_repeat"] == 0
             for row in suite[0]:
                 assert row["replay"] == row["padded"] == row["other"] == row["repeat"]
+                if args.pipeline_report:
+                    assert row["replay"] == row["third"]
                 assert row["dynamic"] == row["dynamic_again"] and row["padded"] == row["padded_again"]
         for row in rows[0]:
             assert row["replay"] == row["dynamic"]
