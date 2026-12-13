@@ -401,12 +401,27 @@ class SegmentWorker(NPUWorker):
                 self.put_input(unit, frames, allow_local=allow_local)
 
     def _can_pack_uploads(self, items):
-        n = len(items)
-        # One remaining view can retain the full slab. Its session's ingress
-        # claim must cover it, including the case where all peers are cancelled.
-        return n > 1 and all(u.phase == "decode" and u.count == 1
-                             and n <= min(u.end, self.layout.entry_upload_limits[u.entry])
-                             for u, _ in items)
+        return len(items) > 1 and self.layout.single_decode_transfer(tuple(u for u, _ in items))
+
+    def put_decode_ready(self, items):
+        """Return the completion stamp in the existing upload response.
+
+        Only one transfer is allowed. This worker never waits for another
+        entry's independent upload or for the compute/download streams.
+        """
+        units = tuple(u for u, _ in items)
+        if not self.layout.decode_upload_receipt or not self.layout.single_decode_transfer(units):
+            raise ValueError("expected one packed decode transfer")
+        self.put_inputs(items)
+        requests = [u.request for u in units]
+        fence = self.inputs[requests[0]][1]
+        if any(self.inputs[r][1] is not fence for r in requests):
+            raise RuntimeError("expected a single decode upload event")
+        fence.synchronize()
+        if self.layout.trace_upload:
+            return self.input_ready_traced(requests)
+        stamp = self.clock(fence)
+        return dict.fromkeys(requests, stamp)
 
     @torch.inference_mode()
     def _put_decode_group(self, items):

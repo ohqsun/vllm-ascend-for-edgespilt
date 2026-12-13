@@ -41,12 +41,15 @@ class Cloud:
         self.ingress_batch = ingress_batch
         self.row_bytes = engine.config.model_config.hf_text_config.hidden_size * (
             engine.config.model_config.dtype.itemsize)
-        self.memory = min(engine.rpc("capacity"))
+        capacities = engine.rpc("capacity")
+        self.ranks = len(capacities)
+        self.memory = min(capacities)
         self.sessions: dict[str, Admission] = {}
         self.waiting: dict[str, Admission] = {}
         self.uploads = {}
         self.last_upload_batch = ()
         self.upload_futures = []
+        self.upload_receipt = None
         self.launch_futures = {}
         self.pending_ingress = []
         self.pending_results = []
@@ -168,7 +171,13 @@ class Cloud:
         if self.layout.overlap_b_only:
             last = next(reversed(self.inflight), None)
             use_async = last is not None and last[1] == self.layout.b and not self.plan.chain
-        if use_async:
+        receipt = (self.layout.decode_upload_receipt and self.upload_receipt is None and not self.uploads
+                   and not self.plan.queued and len(self.cycle_groups) < 2
+                   and self.layout.single_decode_transfer(tuple(u for u, _ in staged)))
+        if receipt:
+            future = self.engine.submit("put_decode_ready", tuple(staged))
+            self.upload_receipt = future, {u.request: u for u, _ in staged}
+        elif use_async:
             self.upload_futures.append(self.engine.submit("put_inputs", tuple(staged)))
         elif self.layout.overlap_b_only:
             self.engine.rpc("put_inputs", tuple(staged), False)
@@ -179,7 +188,7 @@ class Cloud:
         submitted = time.monotonic_ns()
         self.uploads.update((unit.request, unit) for unit, _ in staged)
         self.observe("ingress_batch", requests=[unit.request for unit, _ in staged],
-                     start_ns=started, submitted_ns=submitted, asynchronous=use_async)
+                     start_ns=started, submitted_ns=submitted, asynchronous=use_async, upload_receipt=receipt)
         staged.clear()
 
     def receive_available(self, sock):
@@ -240,6 +249,18 @@ class Cloud:
         self.submit_inputs(pending)
 
     def ready(self, ranks=None, requests=None):
+        direct = False
+        if self.upload_receipt is not None:
+            future, offered = self.upload_receipt
+            self.upload_receipt = None
+            stamps = future.result()
+            # Control packets can cancel and reuse a request ID in the same
+            # drain. Only this exact Work instance owns a returned stamp.
+            if self.uploads and all(offered.get(r) is u for r, u in self.uploads.items()):
+                if len(stamps) != self.ranks or any(not self.uploads.keys() <= s.keys() for s in stamps):
+                    raise RuntimeError("missing TP upload receipt")
+                ranks = stamps
+                direct = True
         if not self.uploads:
             self.finish_upload_commands()
             return
@@ -261,7 +282,7 @@ class Cloud:
                 self.plan.offer(unit, ready_ns)
                 self.observe("ready", unit=unit, ready_ns=ready_ns, activation_ns=activation_ns,
                              kv_ns=self.history_ready[r],
-                             enq_ns=time.monotonic_ns())
+                             enq_ns=time.monotonic_ns(), upload_receipt=direct)
 
     def finish_upload_commands(self):
         for future in self.upload_futures:

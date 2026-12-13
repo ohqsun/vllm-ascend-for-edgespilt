@@ -54,8 +54,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     shared_eager_output: bool = False
     eager_cycle: bool = False
     eager_lookahead: bool = False
+    decode_upload_receipt: bool = False
 
     def __post_init__(self):
+        if self.decode_upload_receipt and not (self.async_cycle and self.pack_decode_uploads):
+            raise ValueError("decode_upload_receipt requires packed rank-local uploads and asynchronous cycles")
         if self.eager_lookahead and not (self.eager_cycle and self.cycle_lookahead):
             raise ValueError("eager_lookahead requires eager_cycle and two independent cycle slots")
         if self.eager_cycle and (not self.async_cycle or self.decode_workspace != "standard"):
@@ -168,6 +171,13 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     @property
     def decode_limits(self) -> tuple[int, ...]:
         return self.tokens if self.decode_tokens is None else self.decode_tokens
+
+    def single_decode_transfer(self, units: tuple["Work", ...]) -> bool:
+        # Any remaining row may keep the entire packed allocation alive
+        # after its peers are cancelled. It must fit each admission claim.
+        n = len(units)
+        return n > 0 and all(u.phase == "decode" and u.count == 1
+                             and n <= min(u.end, self.entry_upload_limits[u.entry]) for u in units)
 
     def batch_token_limit(self, stage: int, members: tuple["Work", ...]) -> int:
         if self.decode_tokens is None or any(unit.phase == "prefill" for unit in members):

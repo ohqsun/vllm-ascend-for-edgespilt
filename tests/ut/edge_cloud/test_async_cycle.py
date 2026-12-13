@@ -37,6 +37,74 @@ def completion(keys, rank):
             for _, stage in keys]
 
 
+def put_eligible(cloud, sock, name, phase="decode"):
+    cloud.open(name.encode(), Message("open", name, model_key="weights", entry=0, length=2))
+    cloud.admit(sock)
+    unit = Work(name, 0, 0, 0, 1, phase, True)
+    cloud.ledger.begin(unit)
+    cloud.history_ready[name] = 0
+    cloud.submit_inputs([(unit, (b"ab", b"cd"))])
+    return unit
+
+
+def test_upload_receipt_preserves_maximum_timestamp_and_removes_query():
+    cloud, sock = controller(pack_decode_uploads=True, decode_upload_receipt=True)
+    cloud.engine.rpc.reset_mock()
+    unit = put_eligible(cloud, sock, "one")
+    future = cloud.engine.submit.return_value
+    assert cloud.engine.submit.call_args.args[0] == "put_decode_ready"
+    future.result.return_value = [{"one": i} for i in (10, 99, 88, 12)]
+    cloud.ready()
+    cloud.engine.rpc.assert_not_called()
+    assert cloud.plan.queues[0][0] == (99, 0, unit)
+    future.result.assert_called_once()
+    assert cloud.upload_receipt is None and not cloud.uploads
+    put_eligible(cloud, sock, "two")
+    assert cloud.engine.submit.call_args.args[0] == "put_inputs"
+
+
+@pytest.mark.parametrize("stamps", [[{"one": 1}] * 3, [{"one": 1}] * 3 + [{}]])
+def test_receipt_must_be_unanimous(stamps):
+    cloud, sock = controller(pack_decode_uploads=True, decode_upload_receipt=True)
+    put_eligible(cloud, sock, "one")
+    cloud.engine.submit.return_value.result.return_value = stamps
+    with pytest.raises(RuntimeError, match="missing TP"):
+        cloud.ready()
+    assert not cloud.plan.queued
+
+
+def test_upload_receipt_never_applies_to_a_reopened_request():
+    cloud, sock = controller(pack_decode_uploads=True, decode_upload_receipt=True)
+    old = put_eligible(cloud, sock, "one")
+    cloud.engine.submit.return_value.result.return_value = [{"one": 12}] * 4
+    cloud.receive(sock, b"one", Message("cancel", "one"), ())
+    new = put_eligible(cloud, sock, "one")
+    assert old == new and old is not new
+    cloud.engine.rpc.return_value = [{"one": 88}] * 4
+    cloud.ready()
+    cloud.engine.rpc.assert_called_with("input_ready", ["one"])
+    assert cloud.plan.queues[0][0] == (88, 0, new)
+
+
+def test_upload_receipt_falls_back_for_prefill_or_independent_transfers():
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    cloud, sock = controller(pack_decode_uploads=True, decode_upload_receipt=True)
+    unit = put_eligible(cloud, sock, "one", phase="prefill")
+    assert cloud.engine.submit.call_args.args[0] == "put_inputs"
+    event = Mock()
+    rank = SimpleNamespace(layout=cloud.layout, put_inputs=Mock(), clock=Mock(return_value=44),
+                           inputs={"one": (None, event), "two": (None, event)})
+    with pytest.raises(ValueError, match="packed decode"):
+        SegmentWorker.put_decode_ready(rank, [(unit, ())])
+    units = [(Work(name, 1, 0, 1, 1, "decode", True), ()) for name in ("one", "two")]
+    assert SegmentWorker.put_decode_ready(rank, units) == {"one": 44, "two": 44}
+    event.synchronize.assert_called_once()
+    rank.inputs["two"] = (None, Mock())
+    with pytest.raises(RuntimeError, match="single decode"):
+        SegmentWorker.put_decode_ready(rank, units)
+
+
 def test_partial_group_does_not_advance_or_publish_tokens():
     cloud, sock = controller()
     admit(cloud, sock, "one")
