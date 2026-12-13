@@ -155,7 +155,7 @@ class Cloud:
         else:
             staged.append((unit, frames))
 
-    def submit_inputs(self, staged):
+    def submit_inputs(self, staged, *, final=False):
         if not staged:
             return
         if self.layout.recheck_before_freeze:
@@ -175,8 +175,16 @@ class Cloud:
         receipt = (self.layout.decode_upload_receipt and self.upload_receipt is None and not self.uploads
                    and not self.plan.queued and len(self.cycle_groups) < 2
                    and self.layout.single_decode_transfer(tuple(u for u, _ in staged)))
+        direct = (receipt and final and self.layout.single_graph_upload and not self.inflight
+                  and not self.waiting and len(self.sessions) == len(staged) == 1)
         if receipt:
-            future = self.engine.submit("put_decode_ready", tuple(staged))
+            # The socket owner has drained this pass. No other upload or
+            # ready session can claim the predicted first row. Selection is
+            # still made by the normal planner after all TP receipts arrive.
+            if direct:
+                future = self.engine.submit("put_single_graph_input", *staged[0])
+            else:
+                future = self.engine.submit("put_decode_ready", tuple(staged))
             self.upload_receipt = future, {u.request: u for u, _ in staged}
         elif use_async:
             self.upload_futures.append(self.engine.submit("put_inputs", tuple(staged)))
@@ -189,7 +197,8 @@ class Cloud:
         submitted = time.monotonic_ns()
         self.uploads.update((unit.request, unit) for unit, _ in staged)
         self.observe("ingress_batch", requests=[unit.request for unit, _ in staged],
-                     start_ns=started, submitted_ns=submitted, asynchronous=use_async, upload_receipt=receipt)
+                     start_ns=started, submitted_ns=submitted, asynchronous=use_async, upload_receipt=receipt,
+                     single_graph_upload=direct)
         staged.clear()
 
     def receive_available(self, sock):
@@ -234,7 +243,7 @@ class Cloud:
             late = [item for item in staged if item[0].entry != current]
             staged = [item for item in staged if item[0].entry == current]
         if staged:
-            self.submit_inputs(staged)
+            self.submit_inputs(staged, final=True)
         if spans is not None:
             self.observe("ingress_cpu", spans=spans)
         return late

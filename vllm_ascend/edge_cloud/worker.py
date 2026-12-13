@@ -148,6 +148,7 @@ class SegmentWorker(NPUWorker):
             self.boundary_free = [self.scratch.new_empty((2, capacity, self.width))
                                   for _ in range(layout.inflight + 1)]
         self.inputs = {}
+        self.preplaced = None
         self.input_groups = {}
         self.upload_traces = {}
         self.carry = {}
@@ -404,6 +405,47 @@ class SegmentWorker(NPUWorker):
     def _can_pack_uploads(self, items):
         return len(items) > 1 and self.layout.single_decode_transfer(tuple(u for u, _ in items))
 
+    @torch.inference_mode()
+    def put_single_graph_input(self, unit, frames):
+        """Prepare one idle graph slot, but do not issue the graph or modify KV."""
+        if (not self.layout.single_graph_upload or self.inputs or self.running or self.preplaced is not None
+                or not self.layout.single_decode_transfer((unit,))):
+            raise RuntimeError("single graph upload requires an idle worker and one decode row")
+        check_frames(frames, 1, self.width, self.dtype.itemsize)
+        self._refresh_clock()
+        cap = (self.next_cycles if self.cycle_serial % 2 else self.cycles)[unit.entry]
+        bank = cap.banks[0]
+        with torch.npu.stream(self.upload):
+            self.single_row.copy(frames, bank)
+            ready = event()
+            ready.record()
+        # This command replaces put_decode_ready. The same four-rank receipt
+        # gates FCFS and also makes the pinned staging row safe to reuse.
+        ready.synchronize()
+        self.inputs[unit.request] = bank.inputs[:, :1].unbind(), ready
+        self.preplaced = unit, cap
+        return {unit.request: self.clock(ready)}
+
+    def _resolve_preplaced(self, cap=None, commands=()):
+        """Consume a verified placement or recover private storage before any other launch."""
+        if self.preplaced is None:
+            return False
+        unit, reserved = self.preplaced
+        self.preplaced = None
+        pair, _ = self.inputs.pop(unit.request)
+        if (cap is reserved and commands and commands[0][0].members == (unit,)
+                and commands[-1][0].members == (unit,)):
+            return True
+        # Normally unreachable: protect the upload if an alternate plan is
+        # chosen (for example after a custom admission policy intervenes).
+        with torch.npu.stream(self.upload):
+            private = tuple(t.clone() for t in pair)
+            safe = event()
+            safe.record()
+        safe.synchronize()
+        self.inputs[unit.request] = private, safe
+        return False
+
     def put_decode_ready(self, items):
         """Return the completion stamp in the existing upload response.
 
@@ -503,6 +545,8 @@ class SegmentWorker(NPUWorker):
 
     def drop_input(self, request):
         # A cancelled transfer may still own device buffers on its upload stream.
+        if self.preplaced is not None and self.preplaced[0].request == request:
+            self.preplaced = None
         self.inputs.pop(request, None)
         self.input_groups.pop(request, None)
         self.upload_traces.pop(request, None)
@@ -532,6 +576,8 @@ class SegmentWorker(NPUWorker):
 
     @torch.inference_mode()
     def launch(self, action: Action, tables: Tables, next_tables: Tables = ()):
+        if self.layout.single_graph_upload:
+            self._resolve_preplaced()
         prefix_buffer = self.decode_prefix.pop((action.cycle, action.stage), None)
         trace = self.layout.trace_prepare
         begin_ns = time.monotonic_ns() if trace else 0
@@ -650,6 +696,9 @@ class SegmentWorker(NPUWorker):
             self.shape_cycles = {}
             self.expanded_cycles = {}
             self.cycle_serial = 0
+            if self.layout.single_graph_upload:
+                from .graph_inputs import SingleRow
+                self.single_row = SingleRow(self.width, self.dtype)
             for s in range(self.layout.b + 1):
                 cap = CycleGraph(self, s, boundary="reserved" if mode == "reserved" else "masked")
                 self.cycles[s] = cap
@@ -684,12 +733,14 @@ class SegmentWorker(NPUWorker):
         # Rank-local H2Ds do not: stage() waits only on the selected inputs.
         if not self.layout.async_cycle:
             self.upload.synchronize()
+        preplaced = self.layout.single_graph_upload and self._resolve_preplaced(cap, commands)
         upload_fence_ns = time.monotonic_ns()
         stream = self.prepare_stream if self.layout.cycle_lookahead else self.compute
         with torch.npu.stream(stream):
             before, staged, done = event(), event(), event()
             before.record()
-            refs = cap.stage(self, commands, stream)
+            refs = (cap.stage(self, commands, stream, preplaced=True) if preplaced
+                    else cap.stage(self, commands, stream))
             staged.record()
             staged_ns = time.monotonic_ns()
         with torch.npu.stream(self.compute):
@@ -729,6 +780,7 @@ class SegmentWorker(NPUWorker):
         if notify and self.cycle_notifier is not None:
             self.cycle_notifier.notify(commands[-1][0].cycle, safe)
         host_stamps = dict(graph_slot=slot, graph_input_groups=cap.input_groups,
+                           single_graph_upload=preplaced,
                            inline_cycle_anchor=self.layout.inline_cycle_anchor,
                            rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
                            staged_ns=staged_ns, replay_issued_ns=replay_issued_ns,

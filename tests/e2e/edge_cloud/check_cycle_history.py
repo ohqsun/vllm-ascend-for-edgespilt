@@ -250,6 +250,52 @@ def test_histories_on_rank(worker, sequences, positions):
     return results
 
 
+@torch.inference_mode()
+def check_single_upload_on_rank(w, position):
+    """Use the last staged real query. Compare two slots and the wire outputs."""
+    pages = w.layout.pages_per_full_context
+    reports = []
+    assert not w.inputs and not w.running
+    for first in range(w.layout.b + 1):
+        cap = w.cycles[first]
+        # Row zero of the first bank is an input, never the destination of
+        # an earlier layer in this suffix. It was staged by test_histories.
+        source = cap.banks[0].inputs[:, :1].contiguous().cpu()
+        assert torch.isfinite(source).all() and torch.count_nonzero(source)
+        frames = w.frames(source)
+        unit = Work(str(first), position, first, position, 1, "decode", True)
+        table = tuple(range(first * pages + 1, (first + 1) * pages + 1))
+        w.put_single_graph_input(unit, frames)
+        w.drop_input(unit.request)
+        assert not w.inputs and w.preplaced is None
+        expected = None
+        for preplace in (False, True, True, False):
+            cycle = w.cycle_serial + 1
+            slot = (cycle - 1) % 2
+            commands = [(Action(cycle, stage, (unit,), int(stage > first)), (table,))
+                        for stage in range(first, w.layout.b + 1)]
+            if preplace:
+                w.put_single_graph_input(unit, frames)
+            else:
+                w.put_decode_ready(((unit, frames),))
+            selected = (w.next_cycles if slot else w.cycles)[first]
+            w.launch_cycle(commands)
+            parts = w.retire_cycle([(cycle, action.stage) for action, _ in commands])
+            assert parts[0]["single_graph_upload"] is preplace
+            assert parts[0]["graph_input_groups"] == int(not preplace)
+            assert parts[0]["graph_slot"] == slot
+            assert not w.inputs and not w.running and w.preplaced is None
+            exact_input = torch.equal(selected.banks[0].inputs[:, :1].cpu(), source)
+            value = tuple(t[0].cpu() for t in selected.output)
+            reply = parts[-1]["frames"]
+            if expected is None:
+                expected = value, reply
+            exact = all(torch.equal(a, b) for a, b in zip(value, expected[0], strict=True))
+            reports.append(dict(first=first, slot=slot, direct=preplace, input_identical=exact_input,
+                                output_identical=exact, wire_identical=reply == expected[1]))
+    return reports
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("model")
@@ -260,6 +306,7 @@ def main():
     parser.add_argument("--kernel-report", type=Path)
     parser.add_argument("--pair-report", type=Path)
     parser.add_argument("--probe-report", type=Path, help="Also inspect a repeated trace prompt near a divergence")
+    parser.add_argument("--single-upload-report", type=Path, help="Check the single-row direct H2D on both slots")
     parser.add_argument("--probe-suffix", default="-task14")
     parser.add_argument("--probe-token", type=int, default=184, help="One-based output token in the trace")
     args = parser.parse_args()
@@ -271,7 +318,9 @@ def main():
     layout = Layout((2, 4, 6, 8), (512, 1024, 1536, 2048), (16, 32, 48, 64),
                     decode_tokens=(16, 32, 48, 64), max_model_len=2048, blocks=65,
                     frozen_cycle_graph=True, retire_cycle_together=True, overlap_uploads=True,
-                    pack_decode_uploads=True, async_cycle=True, cycle_lookahead=True, compact_cycle_inputs=True)
+                    pack_decode_uploads=True, async_cycle=True, cycle_lookahead=True, compact_cycle_inputs=True,
+                    decode_upload_receipt=bool(args.single_upload_report),
+                    single_graph_upload=bool(args.single_upload_report))
     default_args = executor.EngineArgs
 
     def reference(**kwargs):
@@ -286,6 +335,12 @@ def main():
         if args.pair_report:
             pairs = engine.engine.collective_rpc(paired_replay_on_rank, args=(32,))
             args.pair_report.write_text(json.dumps(pairs, indent=2))
+        if args.single_upload_report:
+            direct = engine.engine.collective_rpc(check_single_upload_on_rank, args=(2046,))
+            args.single_upload_report.write_text(json.dumps(direct, indent=2))
+            assert all(len(rank) == 16 for rank in direct)
+            assert all(r["input_identical"] and r["output_identical"] and r["wire_identical"]
+                       for rank in direct for r in rank)
         if args.kernel_report:
             kernels = engine.engine.collective_rpc(compare_kernels_on_rank)
             args.kernel_report.write_text(json.dumps(kernels, indent=2))

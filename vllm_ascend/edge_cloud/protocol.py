@@ -59,10 +59,14 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     eager_lookahead: bool = False
     decode_upload_receipt: bool = False
     single_session_result: bool = False
+    single_graph_upload: bool = False
     edge_linked_decode: bool = False
     edge_submit_successor: bool = False
 
     def __post_init__(self):
+        if self.single_graph_upload and not (self.decode_upload_receipt and self.compact_cycle_inputs
+                                             and self.cycle_lookahead and not self.trace_upload):
+            raise ValueError("single_graph_upload requires receipts, compact lookahead and untraced uploads")
         if self.edge_submit_successor and not self.edge_linked_decode:
             raise ValueError("edge_submit_successor requires edge_linked_decode")
         if self.edge_linked_decode and not (self.edge_prefix_graph and self.edge_tail_graph):

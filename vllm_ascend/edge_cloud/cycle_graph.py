@@ -108,16 +108,19 @@ class CycleGraph:
     def mark(self, index):
         self.kernel(torch.npu.current_stream().npu_stream, self.ticks[index].data_ptr())
 
-    def stage(self, worker, commands, stream=None):
+    def stage(self, worker, commands, stream=None, *, preplaced=False):
         if stream is None:
             stream = worker.compute
         refs = []
         self.input_groups = 0
+        if preplaced and (self.metadata is None or len(commands[-1][0].members) != 1):
+            raise ValueError("preplaced inputs require a single compact graph row")
         if getattr(self, "metadata", None) is not None:
             waited = {}
             for i, (bank, (action, tables)) in enumerate(zip(self.banks, commands, strict=True)):
                 self.metadata.fill(i, worker._rows(action.members, tables))
-                self.input_groups += copy_additions(worker, bank.inputs, action, stream, waited, refs)
+                if not preplaced:
+                    self.input_groups += copy_additions(worker, bank.inputs, action, stream, waited, refs)
             self.metadata.upload()
             self.output_rows = None
             return refs

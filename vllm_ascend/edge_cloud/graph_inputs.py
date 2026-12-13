@@ -4,6 +4,21 @@
 import torch
 
 
+class SingleRow:
+    """One pinned pair for the idle, single-session graph input path."""
+
+    def __init__(self, width, dtype, *, pinned=True):
+        self.host = torch.empty((2, width), dtype=dtype, device="cpu", pin_memory=pinned)
+        self.planes = [memoryview(t.view(torch.uint8).numpy()).cast("B") for t in self.host.unbind()]
+
+    def copy(self, frames, bank):
+        # The two planes of row zero are not adjacent in a wide capture.
+        # Copy each contiguous row directly and leave the padding untouched.
+        for raw, view, src, dst in zip(frames, self.planes, self.host.unbind(), bank.inputs.unbind(), strict=True):
+            view[:] = raw
+            dst[0].copy_(src, non_blocking=True)
+
+
 class GraphRows:
     """All stages share two transfers but retain distinct page tables and slots."""
 

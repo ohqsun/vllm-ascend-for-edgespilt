@@ -47,6 +47,47 @@ def put_eligible(cloud, sock, name, phase="decode"):
     return unit
 
 
+@pytest.mark.parametrize("last,other,method", [
+    (True, False, "put_single_graph_input"), (True, True, "put_decode_ready"), (False, False, "put_decode_ready")
+])
+def test_direct_graph_upload_needs_an_idle_final_drain(last, other, method):
+    cloud, sock = controller(cycle_lookahead=True, compact_cycle_inputs=True, pack_decode_uploads=True,
+                             decode_upload_receipt=True, single_graph_upload=True)
+    cloud.open(b"one", Message("open", "one", model_key="weights", entry=0, length=2))
+    if other:
+        cloud.open(b"two", Message("open", "two", model_key="weights", entry=1, length=2))
+    cloud.admit(sock)
+    unit = Work("one", 0, 0, 0, 1, "decode", True)
+    cloud.ledger.begin(unit)
+    cloud.history_ready["one"] = 37
+    cloud.submit_inputs([(unit, (b"ab", b"cd"))], final=last)
+    assert cloud.engine.submit.call_args.args[0] == method
+    assert not cloud.plan.queued
+    cloud.engine.submit.return_value.result.return_value = [{"one": v} for v in (31, 43, 15, 24)]
+    cloud.ready()
+    assert cloud.plan.queues[0][0][0] == 43
+
+
+def test_direct_graph_upload_requires_complete_slot_and_releases_on_cancel():
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    with pytest.raises(ValueError, match="single_graph_upload"):
+        controller(single_graph_upload=True)
+    unit = Work("x", 1, 3, 333, 1, "decode", True)
+    graph = object()
+    rank = SimpleNamespace(preplaced=(unit, graph), inputs={"x": ((), object())},
+                           input_groups={}, generators={}, upload_traces={})
+    SegmentWorker.drop_input(rank, "y")
+    assert rank.preplaced == (unit, graph)
+    SegmentWorker.drop_input(rank, "x")
+    assert rank.preplaced is None and not rank.inputs
+    rank.preplaced = (unit, graph)
+    rank.inputs["x"] = (), object()
+    only = [(SimpleNamespace(members=(unit,)), ())]
+    assert SegmentWorker._resolve_preplaced(rank, graph, only)
+    assert rank.preplaced is None and not rank.inputs
+
+
 def test_upload_receipt_preserves_maximum_timestamp_and_removes_query():
     cloud, sock = controller(pack_decode_uploads=True, decode_upload_receipt=True)
     cloud.engine.rpc.reset_mock()

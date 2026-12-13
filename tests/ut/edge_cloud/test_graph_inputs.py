@@ -5,9 +5,20 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from vllm_ascend.edge_cloud.graph_inputs import GraphRows, copy_additions
+from vllm_ascend.edge_cloud.graph_inputs import GraphRows, SingleRow, copy_additions
 from vllm_ascend.edge_cloud.pages import BatchRows
 from vllm_ascend.edge_cloud.protocol import Action, Layout, Work
+
+
+def test_single_row_reuses_both_planes_without_writing_padding():
+    pair = SingleRow(5, torch.bfloat16, pinned=False)
+    bank = SimpleNamespace(inputs=torch.full((2, 16, 5), -42, dtype=torch.bfloat16))
+    for i in range(3):
+        src = torch.arange(10, dtype=torch.bfloat16).view(2, 5) + i
+        frames = tuple(x.view(torch.uint8).numpy().tobytes() for x in src.unbind())
+        pair.copy(frames, bank)
+        assert torch.equal(bank.inputs[:, 0], src)
+        assert torch.all(bank.inputs[:, 1:] == -42)
 
 
 def test_compact_metadata_has_independent_stage_pages_and_resets_padding():
