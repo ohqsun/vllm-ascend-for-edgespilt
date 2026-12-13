@@ -53,6 +53,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     cycle_notify: bool = False
     cooperative_cycle_notify: bool = False
     trace_controller_pauses: bool = False
+    freeze_controller_gc: bool = False
     shared_eager_output: bool = False
     eager_cycle: bool = False
     eager_lookahead: bool = False

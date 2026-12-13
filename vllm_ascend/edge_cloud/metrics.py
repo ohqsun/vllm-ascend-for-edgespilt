@@ -6,10 +6,36 @@
 import gc
 import time
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 from threading import get_ident
 
 import msgspec
+
+
+@contextmanager
+def serving_heap(enabled, observe):
+    """Exclude the initialized controller heap from later cyclic collections.
+
+    Leave runtime collections enabled. Do not thaw a heap owned by another
+    component, including when a controller is embedded in another service.
+    """
+    if not enabled:
+        yield
+        return
+    start = time.monotonic_ns()
+    already = gc.get_freeze_count()
+    own = not already and gc.isenabled()
+    if own:
+        gc.collect()
+        gc.freeze()
+    try:
+        observe("controller_heap", start_ns=start, end_ns=time.monotonic_ns(), owned=own,
+                previously_frozen=already, frozen=gc.get_freeze_count(), enabled=gc.isenabled())
+        yield
+    finally:
+        if own:
+            gc.unfreeze()
 
 
 class EventLog:

@@ -79,7 +79,7 @@ def main(argv=None):
     from vllm.entrypoints.serve.utils.api_utils import cli_env_setup
     cli_env_setup()
     from vllm_ascend.edge_cloud.executor import SegmentExecutor
-    from vllm_ascend.edge_cloud.metrics import ControllerEventLog, EventLog
+    from vllm_ascend.edge_cloud.metrics import ControllerEventLog, EventLog, serving_heap
     from vllm_ascend.edge_cloud.profile import Costs, calibrate
     from vllm_ascend.edge_cloud.protocol import Layout
     from vllm_ascend.edge_cloud.transport import checkpoint_digest, checkpoint_key
@@ -113,7 +113,9 @@ def main(argv=None):
             if args.role == "cloud":
                 from vllm_ascend.edge_cloud.cloud import Cloud
                 estimate = Costs.load(args.cost_profile, engine, key) if args.cost_profile else None
-                Cloud(engine, key, estimate, observe, args.lease_seconds, args.ingress_batch).serve(args.bind)
+                cloud = Cloud(engine, key, estimate, observe, args.lease_seconds, args.ingress_batch)
+                with serving_heap(layout.freeze_controller_gc, observe):
+                    cloud.serve(args.bind)
             else:
                 from vllm_ascend.edge_cloud.edge import Edge
                 edge = Edge(engine, key, entries, args.cloud, args.prefill_chunk, observe, args.heartbeat_seconds,
