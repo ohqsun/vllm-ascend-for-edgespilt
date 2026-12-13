@@ -52,6 +52,7 @@ class Cloud:
         self.upload_futures = []
         self.upload_receipt = None
         self.single_result = None
+        self.refill_ack = None
         self.launch_futures = {}
         self.pending_ingress = []
         self.pending_results = []
@@ -342,7 +343,7 @@ class Cloud:
                 return False
         return all(u.phase == "decode" for q in self.plan.queues for _, _, u in q)
 
-    def dispatch(self, *, early_a2=False):
+    def dispatch(self, *, early_a2=False, refill_received_ns=None):
         # Step-by-step execution counts actions. Grouped submission owns a
         # full cycle slot, whether the plan starts at A1 or directly at B.
         ahead = self.layout.cycle_lookahead and len(self.cycle_groups) == 1
@@ -372,7 +373,14 @@ class Cloud:
                               and not self.waiting and len(self.sessions) == 1)
                     submitted = time.monotonic_ns()
                     queued_ranks = 0
-                    if single:
+                    if refill_received_ns is not None:
+                        if not ahead or not graph or single or self.refill_ack is not None:
+                            raise RuntimeError("invalid lookahead refill")
+                        if self.layout.queue_eager_successor:
+                            self.refill_ack = self.engine.submit("start_ordered_cycle", commands, True)
+                        else:
+                            self.refill_ack = self.engine.submit("launch_cycle", commands)
+                    elif single:
                         # Return to the socket owner immediately. A newly
                         # admitted session uses normal MP dispatch on the next
                         # turn. Never block a known independent stream of work.
@@ -394,7 +402,9 @@ class Cloud:
                                      pick_ns=frozen, v_ns=submitted, launch_return_ns=returned,
                                      cycle_graph=graph, eager_cycle=not graph, lookahead=ahead,
                                      single_result=single,
-                                     asynchronous=single or bool(queued_ranks) or (not graph and self.layout.background_eager),
+                                     asynchronous=(refill_received_ns is not None or single or bool(queued_ranks)
+                                                   or (not graph and self.layout.background_eager)),
+                                     refill_received_ns=refill_received_ns,
                                      submission_queue_ranks=queued_ranks,
                                      background_eager=not graph and self.layout.background_eager,
                                      kv_pages=sum(map(len, tables)), **decision)
@@ -454,6 +464,20 @@ class Cloud:
                      kv_pages=sum(map(len, tables)) + (prefix[2] if prefix is not None else 0),
                      **({"early_a2": True} if early_a2 else {}), **decision)
 
+    def _can_refill(self):
+        # The oldest graph is already retired on every rank. Give the
+        # existing independent decode queue its normal FCFS decision before
+        # the owner formats per-stage reports and sends the previous B.
+        if (not self.layout.refill_on_completion or len(self.cycle_groups) != 2
+                or self.uploads or self.waiting or self.cancelled or not self.plan.queued):
+            return False
+        cutoff = time.monotonic() - self.lease_seconds
+        if any(session.last_seen < cutoff for session in self.sessions.values()):
+            return False
+        if any(u.phase != "decode" for keys in self.cycle_groups for u in self.inflight[keys[-1]].members):
+            return False
+        return all(u.phase == "decode" for q in self.plan.queues for _, _, u in q)
+
     def retire(self, sock):
         if not self.inflight:
             return
@@ -482,9 +506,23 @@ class Cloud:
                 self.cycle_reports.clear()
             else:
                 ranks = self.engine.rpc("retire_cycle", keys)
+            received = time.monotonic_ns() if self.layout.refill_on_completion else None
+            refill = self._can_refill()
+            if refill:
+                self.cycle_groups.popleft()
+                # The old actions still own their session reservations. Their
+                # steps cannot appear in this new plan or release live KV.
+                self.dispatch(refill_received_ns=received)
             for key, reports in zip(keys, zip(*ranks, strict=True), strict=True):
                 self.complete(sock, key, reports)
-            self.cycle_groups.popleft()
+            if not refill:
+                self.cycle_groups.popleft()
+            elif self.refill_ack is not None:
+                # Wait only for submission, after the old output has left.
+                ack = self.refill_ack.result()
+                self.refill_ack = None
+                if len(ack) != self.ranks:
+                    raise RuntimeError("missing refill submission acknowledgement")
             return
         keys = list(self.inflight)
         ranks = self.engine.rpc("poll", keys)

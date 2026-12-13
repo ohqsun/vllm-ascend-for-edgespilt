@@ -628,6 +628,61 @@ def test_two_graphs_use_distinct_requests_and_a_bounded_fifo():
     assert [c.args[0][0] for c in sock.send_multipart.call_args_list] == [b"one", b"two", b"three"]
 
 
+@pytest.mark.parametrize("queued", [True, False])
+def test_early_refill_requires_every_rank_and_waits_for_ack_after_sending(queued):
+    cloud, sock = controller(cycle_lookahead=True, refill_on_completion=True, cycle_notify=queued,
+                             eager_cycle=queued, eager_lookahead=queued, background_eager=queued,
+                             queue_eager_successor=queued)
+    order = []
+    cloud.engine.rpc.return_value = [False] * 4
+    for name in ("one", "two", "three"):
+        admit(cloud, sock, name)
+        cloud.dispatch()
+    keys = cloud.cycle_groups[0]
+    cloud.engine.rpc.return_value = [completion(keys, i) if i < 3 else None for i in range(4)]
+    cloud.retire(sock)
+    assert len(cloud.cycle_groups) == 2 and not cloud.engine.submit.called and not sock.send_multipart.called
+
+    def submit(method, commands, *args):
+        assert method == ("start_ordered_cycle" if queued else "launch_cycle")
+        assert [u.request for u in commands[-1][0].members] == ["three"]
+        assert cloud.ledger.sessions["one"].active is not None
+        order.append("submitted")
+        return SimpleNamespace(result=lambda: order.append("ack") or [False] * 4)
+
+    cloud.engine.submit.side_effect = submit
+    sock.send_multipart.side_effect = lambda msg: order.append(msg[0])
+    cloud.engine.rpc.return_value = [None] * 3 + [completion(keys, 3)]
+    cloud.retire(sock)
+    assert order == ["submitted", b"one", "ack"]
+    assert cloud.refill_ack is None and not cloud.plan.queued
+    assert [k[0][0] for k in cloud.cycle_groups] == [1, 2]
+    assert len(cloud.inflight) == 8 and cloud.ledger.sessions["one"].next_step == 1
+
+
+@pytest.mark.parametrize("reason", ["upload", "cancel", "lease", "prefill"])
+def test_early_refill_skips_pending_lifecycle_or_mixed_work(reason):
+    with pytest.raises(ValueError, match="refill_on_completion"):
+        controller(refill_on_completion=True)
+    cloud, sock = controller(cycle_lookahead=True, refill_on_completion=True)
+    for name in ("one", "two"):
+        admit(cloud, sock, name)
+        cloud.dispatch()
+    admit(cloud, sock, "three", phase="prefill" if reason == "prefill" else "decode")
+    if reason == "upload":
+        cloud.uploads["four"] = Mock()
+    elif reason == "cancel":
+        cloud.cancelled.add("two")
+    elif reason == "lease":
+        cloud.sessions["three"].last_seen -= cloud.lease_seconds + 1
+    assert not cloud._can_refill()
+    keys = cloud.cycle_groups[0]
+    cloud.engine.rpc.return_value = [completion(keys, i) for i in range(4)]
+    cloud.retire(sock)
+    assert not cloud.engine.submit.called and len(cloud.cycle_groups) == 1
+    assert cloud.plan.queued == {"three"}
+
+
 @pytest.mark.parametrize("pack", [True, False])
 def test_mixed_plan_waits_for_the_graph_to_drain(pack):
     cloud, sock = controller(cycle_lookahead=True, pack_decode_uploads=pack)
