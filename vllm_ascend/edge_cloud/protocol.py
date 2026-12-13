@@ -46,6 +46,8 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     async_cycle: bool = False
     cycle_lookahead: bool = False
     compact_cycle_inputs: bool = False
+    edge_prefix_graph: bool = False
+    edge_tail_graph: bool = False
 
     def __post_init__(self):
         if self.compact_cycle_inputs and (not self.frozen_cycle_graph or not self.pack_decode_uploads
@@ -129,6 +131,13 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     @property
     def b(self) -> int:
         return len(self.cuts) - 1
+
+    @property
+    def edge_graph_sizes(self) -> tuple[int, ...]:
+        if not (self.edge_prefix_graph or self.edge_tail_graph):
+            return ()
+        size = min(16, self.sequences[-1], self.decode_limits[-1], self.block_size)
+        return tuple(n for n in (1, 4, 8) if n < size) + (size,)
 
     @property
     def entry_upload_limits(self) -> tuple[int, ...]:

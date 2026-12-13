@@ -66,23 +66,42 @@ class EdgeBatchQueue:
     def _execute(self, group):
         start = time.monotonic_ns()
         first = group[0]
-        if len(group) == 1:
+        graph = self._graph_key(group) if self.engine.layout.edge_graph_sizes else None
+        timing = {}
+        if graph is not None:
+            items = tuple((item.unit, *item.args) for item in group)
+            values, timing = self.engine.rpc("edge_replay", *graph, items)[0]
+        elif len(group) == 1:
             values = [self.engine.rpc(first.method, first.unit, *first.args)[0]]
         else:
             items = tuple((item.unit, *item.args) for item in group)
             values = self.engine.rpc(first.method + "_batch", items)[0]
         if len(values) != len(group):
             raise RuntimeError("edge worker returned the wrong number of results")
-        return values, start, time.monotonic_ns()
+        return values, start, time.monotonic_ns(), timing
+
+    def _graph_key(self, group):
+        layout = self.engine.layout
+        if any(item.unit.phase != "decode" for item in group):
+            return None
+        if group[0].method == "edge_prefix":
+            if not layout.edge_prefix_graph:
+                return None
+            entry = group[0].unit.entry
+        else:
+            if not layout.edge_tail_graph or any(item.args[2] != 0 for item in group):
+                return None
+            entry = None
+        return next(((entry, n) for n in layout.edge_graph_sizes if n >= len(group)), None)
 
     async def _drain(self):
         try:
             while group := self._take():
                 try:
-                    values, start, end = await asyncio.get_running_loop().run_in_executor(
+                    values, start, end, timing = await asyncio.get_running_loop().run_in_executor(
                         self.executor, self._execute, group)
                     self.observe("edge_batch", method=group[0].method, members=[item.unit for item in group],
-                                 start_ns=start, end_ns=end)
+                                 start_ns=start, end_ns=end, **timing)
                 except Exception as exc:
                     for item in group:
                         if not item.future.done():

@@ -6,7 +6,7 @@ import pytest
 
 def pytest_addoption(parser):
     group = parser.getgroup("Ascend edge/cloud target")
-    group.addoption("--edge-cloud-model", help="Local dense Qwen3 safetensors checkpoint on the target")
+    group.addoption("--edge-cloud-model", help="Local unquantized Qwen3 or Qwen3 MoE checkpoint on the target")
     group.addoption(
         "--edge-cloud-devices",
         help="Card ordinals accepted by ASCEND_RT_VISIBLE_DEVICES in this environment, edge first",

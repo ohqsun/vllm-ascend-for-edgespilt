@@ -48,7 +48,7 @@ class Edge:
         self.device_queue = ThreadPoolExecutor(max_workers=1)
         self.observe = observe or (lambda *a, **kw: None)
         self.batches = (EdgeBatchQueue(engine, self.device_queue, self.observe, prefix_batch, tail_batch)
-                        if (prefix_batch, tail_batch) != (1, 1) else None)
+                        if (prefix_batch, tail_batch) != (1, 1) or self.layout.edge_graph_sizes else None)
         eos = engine.config.model_config.hf_text_config.eos_token_id
         self.eos = set(eos if isinstance(eos, (list, tuple)) else [eos])
         extra_eos = engine.config.model_config.try_get_generation_config().get("eos_token_id")

@@ -155,6 +155,19 @@ class SegmentWorker(NPUWorker):
 
         self.graphs = DecodeGraphs(self)
         self.force_eager = False
+        self.edge_graphs = {}
+        if extra["entries"] is not None and layout.edge_graph_sizes:
+            if self.parallel_config.tensor_parallel_size != 1:
+                raise ValueError("edge decode graphs require one rank per edge group")
+            from .edge_graph import EdgeGraph
+
+            with set_current_vllm_config(self.vllm_config):
+                for n in layout.edge_graph_sizes:
+                    if layout.edge_prefix_graph:
+                        for entry in extra["entries"]:
+                            self.edge_graphs[entry, n] = EdgeGraph(self, entry, n)
+                    if layout.edge_tail_graph:
+                        self.edge_graphs[None, n] = EdgeGraph(self, None, n)
         torch.npu.synchronize(self.device)
         self.timer = EventClock(self.compute)
         self.forward_task = None
@@ -749,6 +762,13 @@ class SegmentWorker(NPUWorker):
         if len({u.request for u in units}) != len(units):
             raise ValueError("edge batch contains multiple steps of a session")
         return units
+
+    @torch.inference_mode()
+    def edge_replay(self, entry, size, items):
+        torch.npu.set_device(self.device)
+        self._refresh_clock()
+        with torch.npu.stream(self.compute):
+            return self.edge_graphs[entry, size].replay(self, items)
 
     def _prefix_host(self, units, ids, tables):
         torch.npu.set_device(self.device)
