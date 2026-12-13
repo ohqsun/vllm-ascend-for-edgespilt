@@ -457,10 +457,11 @@ def test_single_result_requires_notification_mode():
         controller(single_session_result=True)
 
 
-def test_shared_output_still_excludes_cancelled_rows():
-    cloud, sock = controller(shared_eager_output=True)
-    admit(cloud, sock, "cancelled", 3, phase="prefill")
-    admit(cloud, sock, "keep", 3, phase="prefill")
+@pytest.mark.parametrize("phase", ["prefill", "decode"])
+def test_shared_output_still_excludes_cancelled_rows(phase):
+    cloud, sock = controller(shared_eager_output=True, shared_decode_output=phase == "decode")
+    admit(cloud, sock, "cancelled", 3, phase=phase)
+    admit(cloud, sock, "keep", 3, phase=phase)
     cloud.dispatch()
     key, = cloud.inflight
     cloud.receive(sock, b"cancelled", Message("cancel", "cancelled"), ())
@@ -472,6 +473,11 @@ def test_shared_output_still_excludes_cancelled_rows():
     result = sock.send_multipart.call_args.args[0]
     assert result[0] == b"keep" and result[-2:] == [b"cd", b"CD"]
     assert "cancelled" not in cloud.ledger.sessions
+
+
+def test_shared_decode_output_requires_an_ordered_host_owner():
+    with pytest.raises(ValueError, match="shared_decode_output"):
+        controller(shared_decode_output=True)
 
 
 def test_frozen_eager_cycle_keeps_actions_in_order_and_reuses_the_terminal_fence():

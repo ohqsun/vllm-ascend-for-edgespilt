@@ -1085,7 +1085,9 @@ class SegmentWorker(NPUWorker):
         frames = None
         if item.host is not None:
             begin = time.monotonic_ns()
-            if self.shared_output is not None and not item.cycle_timing:
+            if self.shared_output is not None and (not item.cycle_timing or self.layout.shared_decode_output):
+                if item.output_rows is not None:
+                    raise RuntimeError("shared output requires contiguous result rows")
                 # D2H completed before retirement. Only rank zero has host
                 # outputs. The controller consumes them before retiring the
                 # next B, even with an independent graph already in flight.
