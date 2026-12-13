@@ -79,7 +79,7 @@ def main(argv=None):
     from vllm.entrypoints.serve.utils.api_utils import cli_env_setup
     cli_env_setup()
     from vllm_ascend.edge_cloud.executor import SegmentExecutor
-    from vllm_ascend.edge_cloud.metrics import EventLog
+    from vllm_ascend.edge_cloud.metrics import ControllerEventLog, EventLog
     from vllm_ascend.edge_cloud.profile import Costs, calibrate
     from vllm_ascend.edge_cloud.protocol import Layout
     from vllm_ascend.edge_cloud.transport import checkpoint_digest, checkpoint_key
@@ -97,7 +97,8 @@ def main(argv=None):
         if args.role == "profile":
             calibrate(engine, key, args)
             return
-        with EventLog(args.events) as observe:
+        logger = ControllerEventLog if args.role == "cloud" and layout.trace_controller_pauses else EventLog
+        with logger(args.events) as observe:
             observe("configuration", role=args.role, platform="ascend", checkpoint=digest, model=args.model_id or args.model,
                     revision=args.revision, hardware=engine.rpc("hardware"),
                     max_model_len=layout.max_model_len, dtype=str(engine.config.model_config.dtype),

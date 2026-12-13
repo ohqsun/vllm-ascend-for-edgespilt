@@ -52,6 +52,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     warm_edge_batches: bool = False
     cycle_notify: bool = False
     cooperative_cycle_notify: bool = False
+    trace_controller_pauses: bool = False
     shared_eager_output: bool = False
     eager_cycle: bool = False
     eager_lookahead: bool = False

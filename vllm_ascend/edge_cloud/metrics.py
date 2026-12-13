@@ -3,7 +3,11 @@
 
 """JSONL uses host-monotonic nanoseconds and calibrated per-device event times."""
 
+import gc
+import time
+from collections import deque
 from pathlib import Path
+from threading import get_ident
 
 import msgspec
 
@@ -25,6 +29,64 @@ class EventLog:
     def __exit__(self, *_):
         if self.stream:
             self.stream.close()
+
+
+class ControllerEventLog(EventLog):
+    """Optional attribution for long cyclic GC, serialization and file writes.
+
+    The collector callback never writes to the file. A GIL-owning background
+    thread may collect, so the controller drains observations on its next log.
+    """
+
+    threshold_ns = 500_000
+
+    def __enter__(self):
+        super().__enter__()
+        self.pending = deque()
+        self.started = None
+        if self.stream is not None:
+            gc.callbacks.append(self._collection)
+        return self
+
+    def _collection(self, phase, info):
+        if phase == "start":
+            self.started = time.monotonic_ns(), time.thread_time_ns(), get_ident()
+            return
+        if self.started is None:
+            return
+        start, cpu, tid = self.started
+        self.started = None
+        end = time.monotonic_ns()
+        if end - start >= self.threshold_ns or info["generation"] == 2:
+            self.pending.append(dict(source="gc", generation=info["generation"], start_ns=start,
+                                     end_ns=end, collected=info["collected"], thread_id=tid,
+                                     thread_cpu_ns=time.thread_time_ns() - cpu))
+
+    def _drain(self):
+        while self.pending:
+            super().__call__("controller_pause", **self.pending.popleft())
+
+    def __call__(self, kind, **fields):
+        if self.stream is None:
+            return
+        start = time.monotonic_ns()
+        payload = msgspec.json.encode({"kind": kind, **fields}) + b"\n"
+        encoded = time.monotonic_ns()
+        self.stream.write(payload)
+        end = time.monotonic_ns()
+        if end - start >= self.threshold_ns:
+            super().__call__("controller_pause", source="event_log", event=kind, bytes=len(payload),
+                             start_ns=start, encoded_ns=encoded, end_ns=end)
+        if self.pending:
+            self._drain()
+
+    def __exit__(self, *args):
+        try:
+            if self.stream is not None:
+                gc.callbacks.remove(self._collection)
+                self._drain()
+        finally:
+            super().__exit__(*args)
 
 
 def cloud_accounting(events):
