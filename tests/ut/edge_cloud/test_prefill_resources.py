@@ -68,7 +68,7 @@ class ResourceReportTest(unittest.TestCase):
         for part in self.measured["edge_groups"].values():
             part["size_histogram"] = {1: 1}
         self.assertEqual(self.pack(), packed)
-        self.assertEqual(packed["input_calls"], [[2.500001, 2.6, [0]]])
+        self.assertEqual(packed["input_calls"], [[2.500001, 2.6, [0], "ingress_batch"]])
         self.assertEqual([x["members"] for x in packed["edge_calls"]], [[(0, 0)], [(0, 0)]])
         self.assertEqual(packed["requests"][0]["steps"], [[2.125, 2.5]])
         cloud.write_text(json.dumps({**call, "requests": ["w1", "foreign"]}), encoding="utf-8")
