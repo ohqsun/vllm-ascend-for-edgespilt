@@ -695,7 +695,8 @@ class Cloud:
                     # continue to make progress even without socket input.
                     readable, check_completion = self.waiter.poll(
                         self.cycle_groups, busy=bool(self.uploads) or self.can_plan_ahead(),
-                        partial=bool(self.cycle_reports))
+                        partial=bool(self.cycle_reports),
+                        pressure=self.layout.probe_on_pressure and bool(self.plan.queued))
                 elif wake is not None and self.awaiting_launch:
                     epoch += 1
                     stamp = epoch.to_bytes(8, "little")

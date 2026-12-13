@@ -79,16 +79,24 @@ class CycleWaiter:
         self.head = None
         self.deadline = 0
         self.polls = self.wait_ns = self.fallbacks = self.notifications = 0
+        self.pressure_probes = 0
 
     def close(self):
         self.wake.close()
 
-    def poll(self, cycles, *, busy, partial):
+    def poll(self, cycles, *, busy, partial, pressure=False):
         first = cycles[0][0][0]
         now = time.monotonic_ns()
+        # Recover from a late fence hint promptly only when both slots are
+        # occupied and independent work is already queued. An early status
+        # probe still has to collect a real completion from every TP rank.
+        urgent = pressure and len(cycles) == 2
+        interval_ns = (1 if urgent else self.probe_ms) * 1_000_000
         if self.head != first:
             self.head = first
-            self.deadline = now + self.probe_ms * 1_000_000
+            self.deadline = now + interval_ns
+        elif urgent:
+            self.deadline = min(self.deadline, now + interval_ns)
         wait = 0 if busy or partial or self.hint >= first else max(0, (self.deadline - now + 999_999) // 1_000_000)
         events = dict(self.waiter.poll(wait))
         stamp = time.monotonic_ns()
@@ -109,11 +117,13 @@ class CycleWaiter:
                     self.notifications += 1
         check = partial or self.hint >= first
         if not check and stamp >= self.deadline:
-            self.deadline = stamp + self.probe_ms * 1_000_000
+            self.deadline = stamp + interval_ns
             self.fallbacks += 1
+            self.pressure_probes += int(urgent)
             check = True
         return bool(events.get(self.data, 0) & zmq.POLLIN), check
 
     def counters(self):
         return dict(cycle_waits=self.polls, cycle_wait_ns=self.wait_ns,
-                    cycle_probes=self.fallbacks, cycle_notifications=self.notifications)
+                    cycle_probes=self.fallbacks, cycle_notifications=self.notifications,
+                    cycle_pressure_probes=self.pressure_probes)

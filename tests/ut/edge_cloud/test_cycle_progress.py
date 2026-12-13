@@ -72,6 +72,21 @@ def test_lost_notification_falls_back_to_tp_status():
         assert wait.fallbacks == 1
 
 
+def test_pressure_only_shortens_a_full_queue_and_never_fakes_a_hint():
+    with queue() as (wait, notifier, _, cycles):
+        wait.poll(cycles, busy=True, partial=False)
+        long_deadline = wait.deadline
+        assert wait.poll(cycles, busy=False, partial=False, pressure=True) == (False, True)
+        assert wait.fallbacks == wait.counters()["cycle_pressure_probes"] == 1
+        assert wait.deadline < long_deadline and wait.hint == -1
+        cycles.popleft()
+        assert wait.poll(cycles, busy=True, partial=False, pressure=True) == (False, False)
+        assert wait.deadline > long_deadline
+        notifier.signal(4)
+        assert wait.poll(cycles, busy=False, partial=False, pressure=True) == (False, True)
+        assert wait.notifications == 1 and wait.pressure_probes == 1
+
+
 def test_cooperative_notifier_waits_for_download_without_blocking_synchronize():
     with queue(cooperative=True) as (wait, notifier, _, cycles):
         event = Mock()
@@ -98,3 +113,5 @@ def test_wakeup_is_opt_in_and_requires_asynchronous_graphs():
         Layout((2,), (8,), (8,), cycle_notify=True)
     with pytest.raises(ValueError, match="requires cycle_notify"):
         Layout((2,), (8,), (8,), cooperative_cycle_notify=True)
+    with pytest.raises(ValueError, match="probe_on_pressure"):
+        Layout((2,), (8,), (8,), probe_on_pressure=True)
