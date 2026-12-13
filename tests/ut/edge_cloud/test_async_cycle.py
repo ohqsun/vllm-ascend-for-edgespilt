@@ -56,6 +56,23 @@ def test_partial_group_does_not_advance_or_publish_tokens():
     assert len(reports) == 4 and reports[-1]["e_ns"] == 33
 
 
+def test_shared_output_still_excludes_cancelled_rows():
+    cloud, sock = controller(shared_eager_output=True)
+    admit(cloud, sock, "cancelled", 3, phase="prefill")
+    admit(cloud, sock, "keep", 3, phase="prefill")
+    cloud.dispatch()
+    key, = cloud.inflight
+    cloud.receive(sock, b"cancelled", Message("cancel", "cancelled"), ())
+    cloud.shared_output = b"abcdABCD"
+    reports = [completion([key], i)[0] for i in range(4)]
+    reports[0].update(frames=None, shared_output_bytes=8)
+    cloud.complete(sock, key, reports)
+    sock.send_multipart.assert_called_once()
+    result = sock.send_multipart.call_args.args[0]
+    assert result[0] == b"keep" and result[-2:] == [b"cd", b"CD"]
+    assert "cancelled" not in cloud.ledger.sessions
+
+
 def test_notification_waiter_must_not_sleep_on_a_runnable_second_slot():
     cloud, sock = controller(cycle_lookahead=True, cycle_notify=True)
     admit(cloud, sock, "one")

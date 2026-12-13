@@ -13,6 +13,7 @@ import msgspec
 import zmq
 
 from .pages import PageLedger
+from .output_region import create_output, planes
 from .protocol import Action, Message
 from .scheduler import FixedAB
 from .transport import check_frames, pack, split_frames, unpack
@@ -55,6 +56,7 @@ class Cloud:
         self.graph_cycles = deque()
         self.cycle_reports = {}
         self.waiter = None
+        self.shared_output = None
         self.completion_calls = 0
         self.start_receipt = None
         self.partial_reports = {}
@@ -467,6 +469,10 @@ class Cloud:
     def complete(self, sock, key, reports):
         action = self.inflight.pop(key)
         frames = reports[0]["frames"]
+        if "shared_output_bytes" in reports[0]:
+            if action.stage != self.layout.b or frames is not None or not self.layout.shared_eager_output:
+                raise RuntimeError("unexpected shared output")
+            frames = planes(self.shared_output, reports[0]["shared_output_bytes"], action.rows * self.row_bytes)
         for report in reports:
             del report["frames"]
         start = min(r["s_ns"] for r in reports)
@@ -499,6 +505,8 @@ class Cloud:
                 self.send_result(sock, self.sessions[r], unit, pair)
 
     def send_result(self, sock, session, unit, frames):
+        # send_multipart defaults to copy=True. The next B retirement may
+        # overwrite a shared eager result as soon as all sends have returned.
         sock.send_multipart([session.peer, *pack(Message("result", unit.request, work=unit), frames)])
         self.observe("egress", unit=unit, sent_ns=time.monotonic_ns())
 
@@ -520,6 +528,8 @@ class Cloud:
         sock.bind(endpoint)
         wake = None
         try:
+            if self.layout.shared_eager_output:
+                self.shared_output = create_output(self.engine.rpc, 2 * self.layout.tokens[-1] * self.row_bytes)
             if self.layout.cycle_notify:
                 from .cycle_progress import CycleWaiter
 
@@ -603,6 +613,7 @@ class Cloud:
                 if late:
                     self.submit_deferred(late)
         finally:
+            self.shared_output = None
             if self.waiter is not None:
                 self.waiter.close()
             if wake is not None:

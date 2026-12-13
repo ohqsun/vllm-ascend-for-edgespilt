@@ -51,8 +51,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     inline_cycle_anchor: bool = False
     warm_edge_batches: bool = False
     cycle_notify: bool = False
+    shared_eager_output: bool = False
 
     def __post_init__(self):
+        if self.shared_eager_output and (not self.async_cycle or self.dispatch_before_egress):
+            raise ValueError("shared_eager_output requires ordered cycle retirement and immediate egress")
         if self.cycle_notify and not self.async_cycle:
             raise ValueError("cycle_notify requires asynchronous graph completion")
         if self.inline_cycle_anchor and not self.async_cycle:

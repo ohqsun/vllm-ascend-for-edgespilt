@@ -25,6 +25,7 @@ from vllm_ascend.worker.worker import NPUWorker
 
 from .device import DecodeWorkspace, SegmentAttention, causal_mask
 from .model import load_partition, local_stages
+from .output_region import map_output, publish
 from .pages import BatchRows
 from .protocol import Action, Layout, Work
 from .timing import EventClock, graph_end_anchor
@@ -175,11 +176,15 @@ class SegmentWorker(NPUWorker):
         self.forward_pool = None
         self.launch_wakeup = None
         self.cycle_notifier = None
+        self.shared_output = None
         if layout.concurrent_ingress and extra["entries"] is None:
             self.forward_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cloud-forward",
                                                    initializer=torch.npu.set_device, initargs=(self.device,))
 
     def shutdown(self):
+        region = getattr(self, "shared_output", None)
+        if region is not None:
+            region.close()
         notifier = getattr(self, "cycle_notifier", None)
         if notifier is not None:
             notifier.close()
@@ -190,6 +195,15 @@ class SegmentWorker(NPUWorker):
         if wake is not None:
             wake.close()
         super().shutdown()
+
+    def map_eager_output(self, path, capacity):
+        if self.rank != 0:
+            return None
+        expected = 2 * self.layout.tokens[-1] * self.width * self.dtype.itemsize
+        if not self.layout.shared_eager_output or self.shared_output is not None or capacity != expected:
+            raise ValueError("unexpected shared B output configuration")
+        self.shared_output = map_output(path, capacity)
+        return capacity
 
     def set_cycle_wakeup(self, address):
         if self.rank != 0:
@@ -771,6 +785,17 @@ class SegmentWorker(NPUWorker):
             begin, rows, issued, first, last = item.preparation
             metrics.update(rows_cpu_ns=rows-begin, metadata_submit_ns=issued-rows,
                            prepare_stream_ms=first.elapsed_time(last))
+        frames = None
+        if item.host is not None:
+            begin = time.monotonic_ns()
+            if self.shared_output is not None and not item.cycle_timing:
+                # D2H completed before retirement. Only rank zero has host
+                # outputs. The controller consumes them before retiring the
+                # next B, even with an independent graph already in flight.
+                metrics["shared_output_bytes"] = publish(self.shared_output, item.host.view(torch.uint8).numpy())
+            else:
+                frames = self.frames(item.host[:, item.output_rows] if item.output_rows else item.host)
+            metrics["frame_pack_ns"] = time.monotonic_ns() - begin
         return {
             **metrics, "s_ns": start_ns, "e_ns": end_ns,
             "f_ns": available_ns,
@@ -778,8 +803,7 @@ class SegmentWorker(NPUWorker):
             "layout_ms": item.start.elapsed_time(item.packed),
             "graph_staging_ms": sum(a.elapsed_time(b) for a, b in item.graph_copies),
             "clock_error_ns": self.timer.error_ns, "mode": item.mode,
-            "frames": self.frames(item.host[:, item.output_rows] if item.output_rows else item.host)
-            if item.host is not None else None,
+            "frames": frames,
         }
 
     def _edge_units(self, items):
