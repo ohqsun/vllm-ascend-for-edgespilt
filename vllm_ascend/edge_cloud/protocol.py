@@ -76,8 +76,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     edge_linked_decode: bool = False
     edge_submit_successor: bool = False
     third_decode_slot: bool = False
+    burst_rpc_reader: bool = False
 
     def __post_init__(self):
+        if self.burst_rpc_reader and not self.idle_rpc_reader:
+            raise ValueError("burst_rpc_reader requires idle_rpc_reader")
         if self.third_decode_slot and not self.cycle_lookahead:
             raise ValueError("third_decode_slot requires masked cycle_lookahead")
         if self.refill_after_eager and not (self.refill_on_completion and self.eager_lookahead):

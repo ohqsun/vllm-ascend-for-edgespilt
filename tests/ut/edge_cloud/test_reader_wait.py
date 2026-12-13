@@ -34,7 +34,7 @@ def test_only_one_worker_command_queue_changes_and_hook_is_restored_on_failure()
             return config
 
     original = Proc._init_message_queues
-    worker = SimpleNamespace(reader_wait=None)
+    worker = SimpleNamespace(reader_wait=None, layout=SimpleNamespace(burst_rpc_reader=False))
     owner = Proc()
     owner.worker = SimpleNamespace(worker=worker)
     condition = SimpleNamespace(wait=Mock(), is_reader=True, poller=object(), busy_loop_s=1)
@@ -46,3 +46,32 @@ def test_only_one_worker_command_queue_changes_and_hook_is_restored_on_failure()
     with pytest.raises(RuntimeError, match="owner"):
         owner._init_message_queues(condition, 1)
     assert Proc._init_message_queues is original
+
+
+def test_burst_rechecks_once_per_command_without_competing_with_eager(monkeypatch):
+    from vllm_ascend.edge_cloud import reader_wait
+
+    now = 100
+    monkeypatch.setattr(reader_wait, "time", SimpleNamespace(monotonic_ns=lambda: now))
+    owner = SimpleNamespace(forward_task=None)
+    native = Mock()
+    condition = SimpleNamespace(wait=native, is_reader=True, poller=object(), last_read=1)
+    state = ReaderWait(condition, owner)
+    condition.wait()
+    native.assert_called_with(timeout_ms=2)
+    condition.last_read = 2
+    condition.wait()
+    native.assert_called_with(timeout_ms=0)
+    now += 749_999
+    condition.wait()
+    native.assert_called_with(timeout_ms=0)
+    now += 1
+    condition.wait()
+    native.assert_called_with(timeout_ms=2)
+    owner.forward_task = object()
+    condition.last_read = 3
+    condition.wait(timeout_ms=1)
+    native.assert_called_with(timeout_ms=1)
+    assert state.bursts == 1
+    with pytest.raises(ValueError, match="idle_rpc_reader"):
+        Layout((2,), (8,), (8,), burst_rpc_reader=True)

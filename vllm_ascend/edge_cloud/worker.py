@@ -1093,6 +1093,9 @@ class SegmentWorker(NPUWorker):
                 if getattr(self, "reader_wait", None) is not None:
                     metrics["mp_idle_calls"] = self.reader_wait.calls
                     metrics["mp_idle_ns"] = self.reader_wait.elapsed_ns
+                    if self.layout.burst_rpc_reader:
+                        metrics["mp_bursts"] = self.reader_wait.bursts
+                        metrics["mp_burst_ns"] = self.reader_wait.burst_ns
                 metrics.update(stage_device_start_ns=self.clock(item.graph_copies[0][0]),
                                stage_device_end_ns=self.clock(item.graph_copies[0][1]))
             start_ns, end_ns, duration = s, e, (e-s)/1e6
