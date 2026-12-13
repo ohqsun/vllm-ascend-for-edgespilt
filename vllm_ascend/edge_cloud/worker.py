@@ -571,6 +571,7 @@ class SegmentWorker(NPUWorker):
     @torch.inference_mode()
     def launch_cycle(self, commands):
         from .cycle_graph import fits_reserved
+        entered_ns = time.monotonic_ns()
         first = commands[0][0].stage
         cap = self.cycles[first]
         if self.layout.cycle_boundary != "masked":
@@ -581,12 +582,15 @@ class SegmentWorker(NPUWorker):
                 cap = self.expanded_cycles[first]
         # Upload broadcasts and graph collectives use the same TP communicator.
         self.upload.synchronize()
+        upload_fence_ns = time.monotonic_ns()
         with torch.npu.stream(self.compute):
             before, staged, done = event(), event(), event()
             before.record()
             refs = cap.stage(self, commands)
             staged.record()
+            staged_ns = time.monotonic_ns()
             cap.graph.replay()
+            replay_issued_ns = time.monotonic_ns()
             done.record()
             cap.replays += 1
             self.cycle_serial += 1
@@ -594,6 +598,7 @@ class SegmentWorker(NPUWorker):
             anchored = event()
             anchored.record()
         anchored.synchronize()
+        download_begin_ns = time.monotonic_ns()
         host = None
         with torch.npu.stream(self.download):
             self.download.wait_event(anchored)
@@ -603,13 +608,16 @@ class SegmentWorker(NPUWorker):
                 host = self._to_host(tuple(t[:n] for t in cap.output))
             safe = event()
             safe.record()
+        host_stamps = dict(rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
+                           staged_ns=staged_ns, replay_issued_ns=replay_issued_ns,
+                           download_begin_ns=download_begin_ns, download_issued_ns=time.monotonic_ns())
         for i, (a, _) in enumerate(commands):
             final = a.stage == self.layout.b
             self.running[a.cycle, a.stage] = Running(
                 staged, staged, done, safe if final else done, host if final else None,
                 tuple(refs) if final else (), -1, "acl/cycle",
                 ((before, staged),) if i == 0 else (), fence=safe,
-                cycle_timing=(i, cap.host_ticks, anchored, self.cycle_serial, cap.boundary, cap.sizes),
+                cycle_timing=(i, cap.host_ticks, anchored, self.cycle_serial, cap.boundary, cap.sizes, host_stamps),
                 output_rows=cap.output_rows if final else None)
 
     def _ready(self, key):
@@ -639,7 +647,7 @@ class SegmentWorker(NPUWorker):
         metrics = {}
         available_ns = end_ns + round(item.end.elapsed_time(item.safe) * 1e6) if item.safe is not item.end else end_ns
         if item.cycle_timing:
-            i, ticks, anchored, serial, boundary, sizes = item.cycle_timing
+            i, ticks, anchored, serial, boundary, sizes, host_stamps = item.cycle_timing
             # The 910B system counter runs at 50 MHz. Bracket the outside
             # reference marker on the same stream; keep its uncertainty.
             bracket = round(item.end.elapsed_time(anchored) * 1e6)
@@ -649,9 +657,14 @@ class SegmentWorker(NPUWorker):
             s, e = ref_ns + (a-ref_tick)*20, ref_ns + (b-ref_tick)*20
             if not (0 < a < b <= ref_tick and start_ns-bracket-200000 <= s <= e <= end_ns+bracket+200000):
                 raise RuntimeError(f"ACL device stamps outside replay: {a}, {b}, {ref_tick}, {s-start_ns}, {e-end_ns}")
-            metrics.update(cycle_boundary=boundary, physical_rows=sizes[i],
+            # Counter deltas between adjacent launches on the same rank are
+            # independent of host/device clock skew and floating event times.
+            metrics.update(tick_start=a, tick_end=b, tick_anchor=ref_tick,
+                           cycle_boundary=boundary, physical_rows=sizes[i],
                            graph_serial=serial, graph_stage_index=i, replay_start_ns=start_ns,
                            replay_end_ns=end_ns, marker_error_ns=bracket//2)
+            if i == 0:
+                metrics.update(host_stamps)
             start_ns, end_ns, duration = s, e, (e-s)/1e6
             if item.safe is item.end:
                 available_ns = end_ns
