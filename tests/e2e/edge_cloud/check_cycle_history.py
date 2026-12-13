@@ -192,7 +192,7 @@ def test_histories_on_rank(worker, sequences, positions):
                 def eager():
                     pair = None
                     for a, tables in commands:
-                        new = entries[a.stage][1]
+                        new = tuple(x.clone() for x in entries[a.stage][1])
                         joined = (new if pair is None else
                                   tuple(torch.cat([x, y]) for x, y in zip(pair, new, strict=True)))
                         pair = forward(a.stage, a.members, tables, joined)
@@ -221,11 +221,17 @@ def test_histories_on_rank(worker, sequences, positions):
                 actual, actual_logits = masked(w.cycles[first], True)
                 other, other_logits = masked(w.next_cycles[first], True)
                 repeated, repeat_logits = masked(w.cycles[first], True)
+                variable_repeat, dynamic_repeat_logits = eager()
+                padded_repeat, padded_repeat_logits = masked(w.cycles[first], False)
                 row = dict(pos=pos, first=first, active=len(members),
+                           dynamic_repeat=compare(variable_repeat, variable),
+                           padded_repeat=compare(padded_repeat, padded),
                            vs_padded=compare(actual, padded), vs_dynamic=compare(actual, variable),
                            vs_second_slot=compare(actual, other), vs_repeat=compare(actual, repeated))
                 if actual_logits is not None:
                     for key, logits in (("dynamic", dynamic_logits), ("padded", padded_logits),
+                                        ("dynamic_again", dynamic_repeat_logits),
+                                        ("padded_again", padded_repeat_logits),
                                         ("replay", actual_logits), ("other", other_logits),
                                         ("repeat", repeat_logits)):
                         row[key] = logits.argmax(-1).tolist()
@@ -235,6 +241,9 @@ def test_histories_on_rank(worker, sequences, positions):
                             for index, scores in zip(ids.tolist(), top.tolist(), strict=True)
                         ]
                     row["vs_dynamic_logits"] = compare((actual_logits,), (dynamic_logits,))
+                    row["dynamic_repeat_logits"] = compare((dynamic_repeat_logits,), (dynamic_logits,))
+                    row["padded_repeat_logits"] = compare((padded_repeat_logits,), (padded_logits,))
+                    row["vs_repeat_logits"] = compare((repeat_logits,), (actual_logits,))
                     row["vs_padded_logits"] = compare((actual_logits,), (padded_logits,))
                     row["teacher_next"] = [sequences[u.entry][pos + 1] for u in members]
                 results.append(row)
@@ -280,14 +289,6 @@ def main():
         if args.kernel_report:
             kernels = engine.engine.collective_rpc(compare_kernels_on_rank)
             args.kernel_report.write_text(json.dumps(kernels, indent=2))
-        for rank in rows:
-            assert len(rank) == 12
-            for row in rank:
-                assert row["vs_padded"] == row["vs_second_slot"] == row["vs_repeat"] == 0
-        for row in rows[0]:
-            assert row["replay"] == row["padded"] == row["other"] == row["repeat"]
-            assert row["replay"] == row["dynamic"]
-        print("All dynamic/padded/slot/repeat greedy decisions matched.", flush=True)
         if args.probe_report:
             chosen = sorted((q for q in map(json.loads, args.trace.read_text().splitlines())
                              if q["request"].endswith(args.probe_suffix)), key=lambda q: q["cut"])
@@ -302,13 +303,21 @@ def main():
             probe = engine.engine.collective_rpc(test_histories_on_rank, args=(seq, (pos-1, pos, pos+1)))
             args.probe_report.write_text(json.dumps(dict(position=pos, token=args.probe_token,
                 requests=[q["request"] for q in chosen], ranks=probe), indent=2))
-            for rank in probe:
+        # Save every diagnostic even on a strict failure. Check eager repeats
+        # independently of the graph to distinguish reduction sensitivity
+        # from slot reuse. Do not relax the production-history assertions.
+        for suite in ([rows, probe] if args.probe_report else [rows]):
+            for rank in suite:
                 assert len(rank) == 12
                 for row in rank:
                     assert row["vs_padded"] == row["vs_second_slot"] == row["vs_repeat"] == 0
-            for row in probe[0]:
+                    assert row["dynamic_repeat"] == row["padded_repeat"] == 0
+            for row in suite[0]:
                 assert row["replay"] == row["padded"] == row["other"] == row["repeat"]
-            print("Additional shape sensitivity test completed. Inspect top-two logits in the report.", flush=True)
+                assert row["dynamic"] == row["dynamic_again"] and row["padded"] == row["padded_again"]
+        for row in rows[0]:
+            assert row["replay"] == row["dynamic"]
+        print("All primary dynamic/padded/slot/repeat greedy decisions matched.", flush=True)
     finally:
         engine.close()
 
