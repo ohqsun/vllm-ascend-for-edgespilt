@@ -283,6 +283,10 @@ class Cloud:
     def can_plan_ahead(self):
         if not (self.layout.cycle_lookahead and len(self.cycle_groups) == 1 and self.plan.queued):
             return False
+        if self.layout.eager_lookahead:
+            # Eager actions own disjoint stage slots and share the same
+            # ordered completion queue and compute stream as graph cycles.
+            return True
         if self.layout.eager_cycle:
             previous = self.inflight[self.cycle_groups[0][-1]]
             if any(u.phase != "decode" for u in previous.members):

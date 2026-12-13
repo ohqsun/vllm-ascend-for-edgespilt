@@ -126,6 +126,37 @@ def test_eager_cycle_requires_terminal_poll_and_separate_scratch_slots():
     assert cloud.layout.cloud_stage_slots == cloud.layout.inflight == 2
 
 
+@pytest.mark.parametrize("left,right", [("prefill", "prefill"), ("prefill", "decode"), ("decode", "prefill")])
+def test_eager_lookahead_preserves_order_and_limits_total_inflight(left, right):
+    cloud, sock = controller(eager_cycle=True, cycle_lookahead=True, eager_lookahead=True, cycle_notify=True)
+    assert cloud.layout.cloud_stage_slots == 8
+    for i, phase in enumerate((left, right, "decode")):
+        admit(cloud, sock, str(i), phase=phase)
+        assert cloud.can_plan_ahead() == (i == 1)
+        cloud.dispatch()
+    launches = [c.args[0] for c in cloud.engine.rpc.call_args_list if c.args[0].startswith("launch_")]
+    assert launches == [("launch_cycle" if p == "decode" else "launch_eager_cycle") for p in (left, right)]
+    assert len(cloud.inflight) == 8 and cloud.plan.queued == {"2"}
+    first, second = cloud.cycle_groups
+    assert first[-1] == (0, 3) and second[-1] == (1, 3)
+    cloud.engine.rpc.return_value = [completion(first, 0), None, None, None]
+    cloud.retire(sock)
+    assert not cloud.can_plan_ahead()
+    sock.send_multipart.assert_not_called()
+    cloud.engine.rpc.return_value = [None, *(completion(first, i) for i in (1, 2, 3))]
+    cloud.retire(sock)
+    assert cloud.can_plan_ahead() and len(cloud.inflight) == 4
+    cloud.dispatch()
+    assert cloud.cycle_groups[0] == second and len(cloud.inflight) == 8
+    assert [cloud.ledger.sessions[str(i)].next_step for i in range(3)] == [1, 0, 0]
+
+
+@pytest.mark.parametrize("eager,graphs", [(True, False), (False, True)])
+def test_eager_lookahead_requires_both_cycle_types(eager, graphs):
+    with pytest.raises(ValueError, match="eager_lookahead"):
+        controller(eager_cycle=eager, cycle_lookahead=graphs, eager_lookahead=True)
+
+
 def test_notification_waiter_must_not_sleep_on_a_runnable_second_slot():
     cloud, sock = controller(cycle_lookahead=True, cycle_notify=True)
     admit(cloud, sock, "one")
