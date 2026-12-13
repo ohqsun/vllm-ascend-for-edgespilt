@@ -663,7 +663,7 @@ class SegmentWorker(NPUWorker):
                 self.next_cycles = {s: CycleGraph(self, s) for s in self.cycles}
 
     @torch.inference_mode()
-    def launch_cycle(self, commands):
+    def launch_cycle(self, commands, *, notify=True):
         from .cycle_graph import fits_reserved
         entered_ns = time.monotonic_ns()
         first = commands[0][0].stage
@@ -725,7 +725,7 @@ class SegmentWorker(NPUWorker):
                 host = self._to_host(tuple(t[:n] for t in cap.output))
             safe = event()
             safe.record()
-        if self.cycle_notifier is not None:
+        if notify and self.cycle_notifier is not None:
             self.cycle_notifier.notify(commands[-1][0].cycle, safe)
         host_stamps = dict(graph_slot=slot, graph_input_groups=cap.input_groups,
                            inline_cycle_anchor=self.layout.inline_cycle_anchor,
@@ -740,6 +740,21 @@ class SegmentWorker(NPUWorker):
                 ((before, staged),) if i == 0 else (), fence=safe,
                 cycle_timing=(i, cap.host_ticks, anchored, self.cycle_serial, cap.boundary, cap.sizes, host_stamps),
                 output_rows=cap.output_rows if final else None)
+
+    def single_cycle_result(self, commands):
+        """Collect an isolated request in its original ordered MP command.
+
+        Only the controller can establish that there is no other active
+        session. Each worker still waits for the final local fence and only
+        the controller can release KV or publish the result.
+        """
+        if not self.layout.single_session_result or self.running or len(commands[-1][0].members) != 1:
+            raise RuntimeError("single_session_result needs an idle worker and one decode member")
+        self.launch_cycle(commands, notify=False)
+        result = self.retire_cycle([(a.cycle, a.stage) for a, _ in commands])
+        if self.cycle_notifier is not None:
+            self.cycle_notifier.signal(commands[-1][0].cycle)
+        return result
 
     def _ready(self, key):
         item = self.running[key]

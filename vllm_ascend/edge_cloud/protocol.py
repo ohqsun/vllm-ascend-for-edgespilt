@@ -55,8 +55,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     eager_cycle: bool = False
     eager_lookahead: bool = False
     decode_upload_receipt: bool = False
+    single_session_result: bool = False
 
     def __post_init__(self):
+        if self.single_session_result and not self.cycle_notify:
+            raise ValueError("single_session_result requires asynchronous completion notifications")
         if self.decode_upload_receipt and not (self.async_cycle and self.pack_decode_uploads):
             raise ValueError("decode_upload_receipt requires packed rank-local uploads and asynchronous cycles")
         if self.eager_lookahead and not (self.eager_cycle and self.cycle_lookahead):

@@ -50,6 +50,7 @@ class Cloud:
         self.last_upload_batch = ()
         self.upload_futures = []
         self.upload_receipt = None
+        self.single_result = None
         self.launch_futures = {}
         self.pending_ingress = []
         self.pending_results = []
@@ -302,6 +303,8 @@ class Cloud:
                     offered=[(u.request, u.step) for u in pending if u.request not in self.uploads])
 
     def can_plan_ahead(self):
+        if self.single_result is not None:
+            return False
         if not (self.layout.cycle_lookahead and len(self.cycle_groups) == 1 and self.plan.queued):
             return False
         if self.layout.eager_lookahead:
@@ -340,8 +343,16 @@ class Cloud:
                 if graph or self.layout.eager_cycle:
                     commands = [(a, tuple(self.ledger.table(u, a.stage) for u in a.members))
                                 for a, _ in plan]
+                    single = (self.layout.single_session_result and graph and not self.inflight
+                              and not self.waiting and len(self.sessions) == 1)
                     submitted = time.monotonic_ns()
-                    self.engine.rpc("launch_cycle" if graph else "launch_eager_cycle", commands)
+                    if single:
+                        # Return to the socket owner immediately. A newly
+                        # admitted session uses normal MP dispatch on the next
+                        # turn. Never block a known independent stream of work.
+                        self.single_result = self.engine.submit("single_cycle_result", commands)
+                    else:
+                        self.engine.rpc("launch_cycle" if graph else "launch_eager_cycle", commands)
                     returned = time.monotonic_ns()
                     if self.layout.retire_cycle_together:
                         self.cycle_groups.append(tuple((a.cycle, a.stage) for a, _ in commands))
@@ -350,6 +361,7 @@ class Cloud:
                         self.observe("plan", action=a, prep_ns=prep_ns, freeze_ns=frozen,
                                      pick_ns=frozen, v_ns=submitted, launch_return_ns=returned,
                                      cycle_graph=graph, eager_cycle=not graph, lookahead=ahead,
+                                     single_result=single, asynchronous=single,
                                      kv_pages=sum(map(len, tables)), **decision)
                     return
                 self.frozen.extend((a, d, prep_ns, frozen) for a, d in plan)
@@ -412,7 +424,12 @@ class Cloud:
             return
         if self.cycle_groups:
             keys = self.cycle_groups[0]
-            if self.layout.async_cycle:
+            if self.single_result is not None:
+                ranks = self.single_result.result()
+                self.single_result = None
+                if len(ranks) != self.ranks or any(len(items) != len(keys) for items in ranks):
+                    raise RuntimeError("missing single-session TP result")
+            elif self.layout.async_cycle:
                 # A rank can complete and drop its local references before
                 # its peers. Keep the B bytes private until the whole TP group
                 # has reported. A poll never waits for a device event.

@@ -29,6 +29,9 @@ class FenceNotifier:
 
     def _send(self, cycle, event):
         event.synchronize()
+        self.signal(cycle)
+
+    def signal(self, cycle):
         try:
             self.sock.send(cycle.to_bytes(8, "big"))
         except (BlockingIOError, ConnectionRefusedError):

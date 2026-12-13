@@ -124,6 +124,64 @@ def test_partial_group_does_not_advance_or_publish_tokens():
     assert len(reports) == 4 and reports[-1]["e_ns"] == 33
 
 
+def test_single_session_direct_result_has_one_round_trip_and_rechecks_admissions():
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    cloud, sock = controller(single_session_result=True, cycle_notify=True, cycle_lookahead=True)
+    admit(cloud, sock, "alone")
+    cloud.engine.rpc.reset_mock()
+    cloud.dispatch()
+    keys = cloud.cycle_groups[0]
+    method, commands = cloud.engine.submit.call_args.args
+    assert method == "single_cycle_result"
+    future = cloud.engine.submit.return_value
+    future.result.return_value = [completion(keys, i) for i in range(4)]
+    rank = SimpleNamespace(layout=cloud.layout, running={}, launch_cycle=Mock(),
+                           retire_cycle=Mock(return_value="done"), cycle_notifier=Mock())
+    assert SegmentWorker.single_cycle_result(rank, commands) == "done"
+    rank.launch_cycle.assert_called_once_with(commands, notify=False)
+    rank.retire_cycle.assert_called_once_with(list(keys))
+    rank.cycle_notifier.signal.assert_called_once_with(0)
+    admit(cloud, sock, "arrived")
+    assert not cloud.can_plan_ahead()
+    cloud.retire(sock)
+    future.result.assert_called_once()
+    assert not cloud.inflight and cloud.single_result is None
+    cloud.engine.rpc.assert_not_called()
+    cloud.dispatch()
+    assert cloud.engine.rpc.call_args.args[0] == "launch_cycle"
+    assert cloud.engine.submit.call_count == 1
+
+
+def test_single_result_requires_every_rank_before_sending():
+    cloud, sock = controller(single_session_result=True, cycle_notify=True)
+    admit(cloud, sock, "alone", 3)
+    cloud.dispatch()
+    keys = cloud.cycle_groups[0]
+    cloud.engine.submit.return_value.result.return_value = [completion(keys, i) for i in range(3)]
+    with pytest.raises(RuntimeError, match="missing single-session"):
+        cloud.retire(sock)
+    sock.send_multipart.assert_not_called()
+
+
+def test_single_result_never_delivers_cancelled_work():
+    cloud, sock = controller(single_session_result=True, cycle_notify=True)
+    admit(cloud, sock, "alone", 3)
+    cloud.dispatch()
+    keys = cloud.cycle_groups[0]
+    cloud.receive(sock, b"alone", Message("cancel", "alone"), ())
+    assert "alone" in cloud.ledger.sessions
+    cloud.engine.submit.return_value.result.return_value = [completion(keys, i) for i in range(4)]
+    cloud.retire(sock)
+    assert "alone" not in cloud.ledger.sessions
+    sock.send_multipart.assert_not_called()
+
+
+def test_single_result_requires_notification_mode():
+    with pytest.raises(ValueError, match="single_session_result"):
+        controller(single_session_result=True)
+
+
 def test_shared_output_still_excludes_cancelled_rows():
     cloud, sock = controller(shared_eager_output=True)
     admit(cloud, sock, "cancelled", 3, phase="prefill")
