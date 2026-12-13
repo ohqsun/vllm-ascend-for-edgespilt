@@ -29,6 +29,29 @@ def test_linked_successor_only_uses_an_already_reserved_page():
     assert e.linked_successor(unit, 300, True, True) is None
     with pytest.raises(ValueError, match="both edge graph"):
         Layout((2,), (4,), (2,), edge_linked_decode=True, edge_prefix_graph=True)
+    with pytest.raises(ValueError, match="requires edge_linked_decode"):
+        Layout((2,), (4,), (2,), edge_submit_successor=True)
+
+
+def test_edge_prefetch_does_not_publish_token_at_submission():
+    edge = Edge.__new__(Edge)
+    edge.observe = Mock()
+
+    def submit(*args):
+        handoff = time.monotonic_ns()
+        ready = time.monotonic_ns()
+        return [(11, (b"left", b"right"), handoff, {"host_result_ns": ready},
+                 {"linked_host_handoff_ns": handoff})]
+
+    edge.engine = SimpleNamespace(rpc=Mock(side_effect=submit))
+    a = Work("x", 1, 0, 15, 1, "decode", True)
+    b = Work("x", 2, 0, 16, 1, "decode", True)
+    with ThreadPoolExecutor(max_workers=1) as edge.device_queue:
+        token, _, result = asyncio.run(edge.linked_step(a, b, (), {}))
+    left, right = [c.kwargs for c in edge.observe.call_args_list if c.args == ("edge_batch",)]
+    assert token == 11 and result == left["host_result_ns"]
+    assert left["end_ns"] == right["start_ns"] == right["linked_host_handoff_ns"]
+    assert right["start_ns"] <= result <= right["end_ns"]
 
 
 def test_linked_host_intervals_share_a_real_sampling_boundary():

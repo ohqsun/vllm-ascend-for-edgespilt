@@ -885,6 +885,23 @@ class SegmentWorker(NPUWorker):
             tail = self.edge_graphs[None, 1]
             prefix = self.edge_graphs[unit.entry, 1]
             last = self.layout.b + 1
+            if self.layout.edge_submit_successor:
+                # The prefix consumes the sampled ID through a stream-ordered
+                # D2D copy. Neither graph slot nor its pinned host mirror is
+                # touched by another request while this command is running.
+                a = tail.enqueue(self, ((unit, frames, tables[last], 0.0, 0),))
+                handoff_ns = time.monotonic_ns()
+                try:
+                    b = prefix.enqueue(self, ((successor, (), tables),), device_token=tail.output)
+                    submitted_ns = time.monotonic_ns()
+                finally:
+                    self.compute.synchronize()
+                ready_ns = time.monotonic_ns()
+                tokens, tail_trace = tail.collect(self, a)
+                pairs, prefix_trace = prefix.collect(self, b)
+                tail_trace.update(host_result_ns=ready_ns, linked_host_handoff_ns=handoff_ns)
+                prefix_trace.update(linked_submit_ns=submitted_ns, linked_host_handoff_ns=handoff_ns)
+                return tokens[0], pairs[0], handoff_ns, tail_trace, prefix_trace
             tokens, tail_trace = tail.replay(self, ((unit, frames, tables[last], 0.0, 0),))
             sampled_ns = time.monotonic_ns()
             # One owner holds both slots for the whole RPC. The cloned

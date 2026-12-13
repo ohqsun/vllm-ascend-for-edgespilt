@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run the edge decode slots against the eager worker, including partial bins."""
+import pytest
 import torch
 
 from vllm_ascend.edge_cloud.protocol import Layout, Work
@@ -7,11 +8,12 @@ from vllm_ascend.edge_cloud.protocol import Layout, Work
 from .test_npu_path import role
 
 
-def test_edge_decode_reuse_and_short_final_batch(edge_cloud_target, edge_cloud_dtype):
+@pytest.mark.parametrize("preissue", [False, True])
+def test_edge_decode_reuse_and_short_final_batch(edge_cloud_target, edge_cloud_dtype, preissue):
     checkpoint, cards = edge_cloud_target
     cfg = Layout((2, 4, 6, 8), (512, 1024, 1536, 2048), (16, 32, 48, 64),
                  max_model_len=2048, blocks=33, edge_prefix_graph=True, edge_tail_graph=True,
-                 edge_linked_decode=True)
+                 edge_linked_decode=True, edge_submit_successor=preissue)
     entry = cfg.b
     tables = [tuple(range(1 + 2 * i, 3 + 2 * i)) for i in range(16)]
     offsets = [126] * 16
@@ -65,6 +67,8 @@ def test_edge_decode_reuse_and_short_final_batch(edge_cloud_target, edge_cloud_d
                 ref, _ = rpc("edge_replay", entry, 1, [(successor, (sampled[0],), pages)])[0]
                 assert linked == sampled[0] and activations == ref[0]
                 assert left["device_end_ns"] <= right["device_start_ns"]
-                print("LINKED_EDGE", unit.start, linked, "exact")
+                if preissue:
+                    assert left["linked_host_handoff_ns"] <= right["linked_submit_ns"] <= left["host_result_ns"]
+                print("LINKED_EDGE", unit.start, linked, "exact", preissue)
             for i in range(n):
                 offsets[i] += 1

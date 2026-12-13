@@ -86,17 +86,19 @@ class Edge:
             result = self.engine.rpc("edge_linked_step", unit, successor, pair, tables)[0]
             return start, time.monotonic_ns(), result
 
-        start, end, (token, frames, sampled, tail, prefix) = await asyncio.get_running_loop().run_in_executor(
+        start, end, (token, frames, boundary, tail, prefix) = await asyncio.get_running_loop().run_in_executor(
             self.device_queue, run)
-        if not start <= sampled <= end:
+        sampled = tail.get("host_result_ns", boundary)
+        if not start <= boundary <= sampled <= end:
             raise RuntimeError("invalid local linked step clock")
-        # Split this single host call only at a measured worker timestamp.
-        # Keep the actual client-send timestamp independent of the sample.
+        # The boundary is a worker CPU timestamp. With a pre-submitted
+        # successor, its preparation overlaps the tail NPU interval. The
+        # sampled token is visible to the host only after the final fence.
         for method, member, begin, finish, details in (
-            ("edge_tail", unit, start, sampled, tail), ("edge_prefix", successor, sampled, end, prefix)
+            ("edge_tail", unit, start, boundary, tail), ("edge_prefix", successor, boundary, end, prefix)
         ):
             if method == "edge_prefix":
-                self.observe("prefix_queue", unit=member, ns=sampled)
+                self.observe("prefix_queue", unit=member, ns=boundary)
             self.observe("edge_batch", method=method, members=[member], start_ns=begin, end_ns=finish,
                          linked=True, linked_start_ns=start, linked_end_ns=end, **details)
             self.observe(method, unit=member, start_ns=begin, end_ns=finish, linked=True)

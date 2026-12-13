@@ -66,7 +66,7 @@ class EdgeGraph:
                 offset = plane * self.size * width
                 self.data[offset:offset + n * width] = b"".join(item[1][plane] for item in items)
         else:
-            if any(u.entry != self.entry or len(ids) != 1 for u, ids, _ in items):
+            if any(u.entry != self.entry or (len(ids) != 1 and device_token is None) for u, ids, _ in items):
                 raise ValueError("prefix graph requires one matching cut and one token ID")
             if device_token is None:
                 self.data[:n] = [ids[0] for _, ids, _ in items]
@@ -80,7 +80,7 @@ class EdgeGraph:
             raise ValueError("invalid predecessor token for the edge prefix graph")
         self.inputs.copy_(self.host if device_token is None else device_token, non_blocking=True)
 
-    def replay(self, worker, items, *, device_token=None):
+    def enqueue(self, worker, items, *, device_token=None):
         units = worker._edge_units(items)
         n = len(units)
         self._stage(worker, units, items, device_token)
@@ -94,9 +94,11 @@ class EdgeGraph:
         else:
             for dst, src in zip(self.host_output.unbind(), self.output, strict=True):
                 dst[:n].copy_(src[:n], non_blocking=True)
-        # The single edge device queue owns the slot until bytes or tokens
-        # have been materialized. No request retains a view into this slot.
-        worker.compute.synchronize()
+        return n, start, end
+
+    def collect(self, worker, pending):
+        """Read one slot after the owner has synchronized the compute stream."""
+        n, start, end = pending
         self.replays += 1
         values = (self.host_output[:n].tolist() if self.entry is None else
                   [worker.frames(self.host_output[:, i:i+1]) for i in range(n)])
@@ -105,3 +107,10 @@ class EdgeGraph:
         return values, dict(mode="acl/edge", graph_rows=self.size, graph_replay=self.replays,
                             device_start_ns=s_ns, device_end_ns=s_ns + round(elapsed * 1e6),
                             clock_error_ns=worker.timer.error_ns)
+
+    def replay(self, worker, items, *, device_token=None):
+        # The single edge device queue owns the slot until bytes or tokens
+        # have been materialized. No request retains a view into this slot.
+        pending = self.enqueue(worker, items, device_token=device_token)
+        worker.compute.synchronize()
+        return self.collect(worker, pending)

@@ -57,8 +57,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     decode_upload_receipt: bool = False
     single_session_result: bool = False
     edge_linked_decode: bool = False
+    edge_submit_successor: bool = False
 
     def __post_init__(self):
+        if self.edge_submit_successor and not self.edge_linked_decode:
+            raise ValueError("edge_submit_successor requires edge_linked_decode")
         if self.edge_linked_decode and not (self.edge_prefix_graph and self.edge_tail_graph):
             raise ValueError("edge_linked_decode requires both edge graph types")
         if self.single_session_result and not self.cycle_notify:
