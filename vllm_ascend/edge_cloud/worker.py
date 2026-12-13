@@ -211,7 +211,8 @@ class SegmentWorker(NPUWorker):
             return None
         from .cycle_progress import FenceNotifier
 
-        self.cycle_notifier = FenceNotifier(address, torch.npu.set_device, self.device)
+        self.cycle_notifier = FenceNotifier(address, torch.npu.set_device, self.device,
+                                             cooperative=self.layout.cooperative_cycle_notify)
         return self.cycle_notifier.sock.getsockname()
 
     def set_launch_wakeup(self, address):

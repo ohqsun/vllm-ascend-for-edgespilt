@@ -12,14 +12,14 @@ from vllm_ascend.edge_cloud.protocol import Layout
 
 
 @contextmanager
-def queue():
+def queue(*, cooperative=False):
     context = zmq.Context()
     reader = context.socket(zmq.PAIR)
     writer = context.socket(zmq.PAIR)
     reader.bind("inproc://cycles")
     writer.connect("inproc://cycles")
     wait = CycleWaiter(reader, probe_ms=1000)
-    notifier = FenceNotifier(wait.wake.getsockname(), lambda n: None, 0)
+    notifier = FenceNotifier(wait.wake.getsockname(), lambda n: None, 0, cooperative=cooperative)
     wait.peer = notifier.sock.getsockname()
     try:
         yield wait, notifier, writer, deque([((3, 1), (3, 2)), ((4, 2),)])
@@ -72,6 +72,17 @@ def test_lost_notification_falls_back_to_tp_status():
         assert wait.fallbacks == 1
 
 
+def test_cooperative_notifier_waits_for_download_without_blocking_synchronize():
+    with queue(cooperative=True) as (wait, notifier, _, cycles):
+        event = Mock()
+        event.query.side_effect = [False, False, True]
+        notifier.notify(3, event)
+        assert wait.poll(cycles, busy=False, partial=False) == (False, True)
+        assert wait.notifications == 1 and wait.fallbacks == 0
+        assert event.query.call_count == 3
+        event.synchronize.assert_not_called()
+
+
 def test_fence_failure_is_reported_to_caller():
     with queue() as (_, notifier, _, _):
         event = Mock()
@@ -85,3 +96,5 @@ def test_fence_failure_is_reported_to_caller():
 def test_wakeup_is_opt_in_and_requires_asynchronous_graphs():
     with pytest.raises(ValueError, match="cycle_notify"):
         Layout((2,), (8,), (8,), cycle_notify=True)
+    with pytest.raises(ValueError, match="requires cycle_notify"):
+        Layout((2,), (8,), (8,), cooperative_cycle_notify=True)

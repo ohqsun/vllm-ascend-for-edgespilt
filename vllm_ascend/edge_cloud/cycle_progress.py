@@ -15,20 +15,28 @@ import zmq
 class FenceNotifier:
     """Wait for rank zero's D2H event without tying up the MP command reader."""
 
-    def __init__(self, address, initializer, device):
+    def __init__(self, address, initializer, device, *, cooperative=False):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.connect(address)
         self.sock.setblocking(False)
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cycle-fence",
                                        initializer=initializer, initargs=(device,))
         self.futures = []
+        self.cooperative = cooperative
 
     def notify(self, cycle, event):
         self.check()
         self.futures.append(self.pool.submit(self._send, cycle, event))
 
     def _send(self, cycle, event):
-        event.synchronize()
+        if self.cooperative:
+            # Only this auxiliary rank-zero thread backs off. The scheduler
+            # continues to drain ingress, and the direct single-session path
+            # does not use this thread. A hint never grants ownership of data.
+            while not event.query():
+                time.sleep(0.00005)
+        else:
+            event.synchronize()
         self.signal(cycle)
 
     def signal(self, cycle):
