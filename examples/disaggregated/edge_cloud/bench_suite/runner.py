@@ -69,15 +69,15 @@ def run_case(c, case, dest, root, tokenizer, expected, model):
     from tests.e2e.edge_cloud.test_network_experiment import measure
     from tests.e2e.edge_cloud.test_tcp_baseline import ports, service, wait_until
 
-    groups = c["edge_groups"]
+    backend = case["backend"]
+    groups = c["edge_groups"] if backend == "fixed-ab" else []
     target, link, *edge_ports = ports(2 + len(groups))
     addresses = {cut: f"tcp://127.0.0.1:{port}" for group, port in zip(groups, edge_ports, strict=True)
                  for cut in group["cuts"]}
-    routes = [addresses[cut] for cut in c["client_cuts"]]
+    routes = [addresses[cut] for cut in c["client_cuts"]] if backend == "fixed-ab" else []
     cards = list(map(str, c["cloud_devices"]))
     tp = str(len(cards))
     fraction = str(c["memory_fraction"])
-    backend = case["backend"]
     with ExitStack() as stack:
         def launch(cmd, devices, label):
             return stack.enter_context(service(list(map(str, cmd)), devices, dest, label))

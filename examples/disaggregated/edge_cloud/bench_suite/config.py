@@ -57,7 +57,8 @@ def validate(c):
         devices.append(g["device"])
     for device in devices:
         integer(device, 0)
-    if sorted(assigned) != cuts or len(set(devices)) != len(devices):
+    native_only = all(case.get("backend") == "native" for case in c["cases"])
+    if ((assigned or not native_only) and sorted(assigned) != cuts) or len(set(devices)) != len(devices):
         raise ValueError("assign each cut to one edge group and use distinct visible devices")
     def capacities(layout):
         for key in ("tokens", "sequences"):

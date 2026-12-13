@@ -37,6 +37,17 @@ class TestBenchSuite(TestCase):
         self.assertEqual(actual, traces["40rps"].read_bytes().splitlines()[:16])
         self.assertEqual(len((self.root / "warmup.jsonl").read_bytes().splitlines()), 4)
 
+    def test_native_only_needs_no_edge_hardware(self):
+        c = self.config
+        c.update(edge_groups=[], cases=[dict(id="graph", backend="native", native_mode="graph")])
+        validate(c)
+        make_workload(c, Tokenizer(), self.root)
+        data = (self.root / "trace.jsonl").read_bytes()
+        self.assertEqual(len(data.splitlines()), sum(c["workload"]["requests_per_client"]))
+        c["cases"].append(dict(id="split", backend="fixed-ab"))
+        with self.assertRaisesRegex(ValueError, "assign each cut"):
+            validate(c)
+
     def test_large_skew_and_idle_clients(self):
         self.config["workload"]["requests_per_client"] = [20, 0, 1, 2]
         self.config["workload"]["wave_interval_ms"] = 1
