@@ -137,6 +137,32 @@ def test_shared_prefill_drains_all_readers_before_recycling(tmp_path, monkeypatc
             region.close()
 
 
+def test_shared_decode_keeps_order_and_reserves_until_mp_ack():
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    with pytest.raises(ValueError, match="shared_decode_input"):
+        controller(shared_decode_input=True)
+    cloud, sock = controller(shared_eager_input=True, shared_decode_input=True, pack_decode_uploads=True)
+    cloud.shared_input = bytearray(16)
+    offered = [(Work("late", 0, 2, 0, 1, "decode", True), (b"ab", b"cd")),
+               (Work("early", 0, 0, 0, 1, "decode", True), (b"EF", b"GH"))]
+    cloud.submit_inputs(list(offered))
+    method, offset, units = cloud.engine.submit.call_args.args
+    assert (method, offset, units) == ("put_shared_inputs", 0, tuple(u for u, _ in offered))
+    assert cloud.input_position == 8
+    worker = SimpleNamespace(layout=cloud.layout, width=1, dtype=SimpleNamespace(itemsize=2),
+                             shared_input=cloud.shared_input, put_inputs=Mock())
+    SegmentWorker.put_shared_inputs(worker, offset, units)
+    worker.put_inputs.assert_called_once_with(offered)
+    cloud.submit_inputs([(Work("one", 0, 0, 0, 1, "decode", True), (b"ij", b"kl"))])
+    assert cloud.engine.submit.call_args.args[0] == "put_inputs"
+    assert cloud.input_position == 8
+    cloud.finish_upload_commands()
+    assert cloud.input_position == 0
+    with pytest.raises(ValueError, match="multi-row"):
+        SegmentWorker.put_shared_inputs(worker, 0, units[:1])
+
+
 def test_shared_prefill_rejects_partial_mapping_and_failed_ack(tmp_path, monkeypatch):
     from vllm_ascend.edge_cloud.input_region import create_input, write_group
 

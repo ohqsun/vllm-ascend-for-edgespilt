@@ -192,7 +192,12 @@ class Cloud:
                 future = self.engine.submit("put_decode_ready", tuple(staged))
             self.upload_receipt = future, {u.request: u for u, _ in staged}
         elif use_async:
-            if self.shared_input is not None and any(u.phase == "prefill" for u, _ in staged):
+            # Keep the isolated/receipt path independent. Reusing the mapped
+            # slabs pays off primarily for multi-row MP messages.
+            if self.shared_input is not None and (
+                any(u.phase == "prefill" for u, _ in staged)
+                or (self.layout.shared_decode_input and len(staged) > 1)
+            ):
                 size = 2 * self.row_bytes * sum(u.count for u, _ in staged)
                 if self.input_position + size <= len(self.shared_input):
                     shared_bytes = write_group(self.shared_input, self.input_position, staged, self.row_bytes)

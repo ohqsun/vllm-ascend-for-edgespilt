@@ -59,6 +59,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     shared_eager_output: bool = False
     shared_decode_output: bool = False
     shared_eager_input: bool = False
+    shared_decode_input: bool = False
     eager_cycle: bool = False
     eager_lookahead: bool = False
     background_eager: bool = False
@@ -108,6 +109,8 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("shared_decode_output requires the ordered output region and compact masked rows")
         if self.shared_eager_input and (not self.overlap_uploads or self.overlap_b_only or self.fuse_upload_progress):
             raise ValueError("shared_eager_input requires asynchronous rank-local upload commands")
+        if self.shared_decode_input and not (self.shared_eager_input and self.pack_decode_uploads):
+            raise ValueError("shared_decode_input requires the shared input region and packed decode uploads")
         if self.cooperative_cycle_notify and not self.cycle_notify:
             raise ValueError("cooperative_cycle_notify requires cycle_notify")
         if self.probe_on_pressure and not (self.cycle_notify and self.cycle_lookahead):

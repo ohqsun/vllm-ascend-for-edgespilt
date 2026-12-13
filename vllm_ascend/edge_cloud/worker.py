@@ -223,8 +223,11 @@ class SegmentWorker(NPUWorker):
         return capacity
 
     def put_shared_inputs(self, offset, units):
-        if not self.layout.shared_eager_input or not any(u.phase == "prefill" for u in units):
-            raise ValueError("expected a shared prefill payload")
+        if not self.layout.shared_eager_input or not (
+            any(u.phase == "prefill" for u in units)
+            or (self.layout.shared_decode_input and len(units) > 1 and all(u.phase == "decode" for u in units))
+        ):
+            raise ValueError("expected a prefill or enabled multi-row decode group")
         # put_input joins the planes and pins a private copy on each rank
         # before returning. No reference to the shared bytes survives this RPC.
         self.put_inputs(read_group(self.shared_input, offset, units, self.width * self.dtype.itemsize))
