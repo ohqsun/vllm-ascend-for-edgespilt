@@ -360,6 +360,8 @@ class Cloud:
                         # admitted session uses normal MP dispatch on the next
                         # turn. Never block a known independent stream of work.
                         self.single_result = self.engine.submit("single_cycle_result", commands)
+                    elif not graph and self.layout.background_eager:
+                        self.engine.rpc("start_eager_cycle", commands)
                     else:
                         self.engine.rpc("launch_cycle" if graph else "launch_eager_cycle", commands)
                     returned = time.monotonic_ns()
@@ -370,7 +372,9 @@ class Cloud:
                         self.observe("plan", action=a, prep_ns=prep_ns, freeze_ns=frozen,
                                      pick_ns=frozen, v_ns=submitted, launch_return_ns=returned,
                                      cycle_graph=graph, eager_cycle=not graph, lookahead=ahead,
-                                     single_result=single, asynchronous=single,
+                                     single_result=single,
+                                     asynchronous=single or (not graph and self.layout.background_eager),
+                                     background_eager=not graph and self.layout.background_eager,
                                      kv_pages=sum(map(len, tables)), **decision)
                     return
                 self.frozen.extend((a, d, prep_ns, frozen) for a, d in plan)

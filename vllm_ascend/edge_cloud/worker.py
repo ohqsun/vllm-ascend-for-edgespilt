@@ -57,6 +57,7 @@ class Running:
     skipped_rows: int = 0
     fence: torch.npu.Event | None = None
     cycle_timing: tuple = ()
+    eager_timing: tuple = ()
     output_rows: list[int] | None = None
 
 
@@ -174,25 +175,27 @@ class SegmentWorker(NPUWorker):
         torch.npu.synchronize(self.device)
         self.timer = EventClock(self.compute)
         self.forward_task = None
+        self.forward_cycle = None
         self.next_descriptor = None
         self.forward_pool = None
         self.launch_wakeup = None
         self.cycle_notifier = None
         self.shared_output = None
-        if layout.concurrent_ingress and extra["entries"] is None:
+        if (layout.concurrent_ingress or layout.background_eager) and extra["entries"] is None:
             self.forward_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cloud-forward",
                                                    initializer=torch.npu.set_device, initargs=(self.device,))
 
     def shutdown(self):
+        # A final forward may still record an event for the notifier.
+        pool = getattr(self, "forward_pool", None)
+        if pool is not None:
+            pool.shutdown(wait=True)
         region = getattr(self, "shared_output", None)
         if region is not None:
             region.close()
         notifier = getattr(self, "cycle_notifier", None)
         if notifier is not None:
             notifier.close()
-        pool = getattr(self, "forward_pool", None)
-        if pool is not None:
-            pool.shutdown(wait=True)
         wake = getattr(self, "launch_wakeup", None)
         if wake is not None:
             wake.close()
@@ -666,6 +669,27 @@ class SegmentWorker(NPUWorker):
             boundary, skipped
         )
 
+    def _finish_eager(self, *, wait):
+        task = self.forward_task
+        if task is None:
+            return True
+        if not wait and not task.done():
+            return False
+        task.result()
+        self.forward_task = None
+        self.forward_cycle = None
+        return True
+
+    def start_eager_cycle(self, commands):
+        """Keep the MP reader available while Python submits the eager suffix."""
+        if not self.layout.background_eager or not commands:
+            raise RuntimeError("expected a background eager suffix")
+        # One producer owns the compute stream. Joining here waits for
+        # command submission only, never for B's download.
+        self._finish_eager(wait=True)
+        self.forward_cycle = commands[0][0].cycle
+        self.forward_task = self.forward_pool.submit(self.launch_eager_cycle, commands)
+
     def launch_eager_cycle(self, commands):
         """Submit a complete frozen prefill or mixed suffix in TP order.
 
@@ -681,7 +705,9 @@ class SegmentWorker(NPUWorker):
                 or all(u.phase == "decode" for u in final.members)):
             raise ValueError("expected one complete eager suffix")
         for action, tables in commands:
+            entered = time.monotonic_ns()
             self.launch(action, tables)
+            self.running[action.cycle, action.stage].eager_timing = (entered, time.monotonic_ns())
         if self.cycle_notifier is not None:
             self.cycle_notifier.notify(final.cycle, self.running[final.cycle, final.stage].safe)
 
@@ -716,6 +742,8 @@ class SegmentWorker(NPUWorker):
     def launch_cycle(self, commands, *, notify=True):
         from .cycle_graph import fits_reserved
         entered_ns = time.monotonic_ns()
+        if self.layout.background_eager:
+            self._finish_eager(wait=True)
         first = commands[0][0].stage
         slot = self.cycle_serial % 2 if self.layout.cycle_lookahead else 0
         cap = (self.next_cycles if slot else self.cycles)[first]
@@ -824,6 +852,12 @@ class SegmentWorker(NPUWorker):
 
     def poll_cycle(self, keys):
         """Release a complete cycle once. All earlier stages precede B on one stream."""
+        if self.layout.background_eager and not self._finish_eager(wait=False):
+            # The producer can publish B's running entry before it has
+            # registered the completion event. Retire only older work until
+            # the entire host command is known to have succeeded.
+            if self.forward_cycle == keys[-1][0]:
+                return None
         if self.cycle_notifier is not None:
             self.cycle_notifier.check()
         final = keys[-1]
@@ -843,6 +877,8 @@ class SegmentWorker(NPUWorker):
         duration = item.start.elapsed_time(item.end)
         end_ns = start_ns + round(duration * 1e6)
         metrics = {}
+        if item.eager_timing:
+            metrics["eager_enter_ns"], metrics["eager_issued_ns"] = item.eager_timing
         available_ns = end_ns + round(item.end.elapsed_time(item.safe) * 1e6) if item.safe is not item.end else end_ns
         if item.cycle_timing:
             i, ticks, anchored, serial, boundary, sizes, host_stamps = item.cycle_timing

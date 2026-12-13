@@ -8,6 +8,7 @@ comes from the ordered worker RPC and its download fence on each rank.
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 
 import zmq
 
@@ -22,11 +23,13 @@ class FenceNotifier:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cycle-fence",
                                        initializer=initializer, initargs=(device,))
         self.futures = []
+        self.lock = Lock()
         self.cooperative = cooperative
 
     def notify(self, cycle, event):
         self.check()
-        self.futures.append(self.pool.submit(self._send, cycle, event))
+        with self.lock:
+            self.futures.append(self.pool.submit(self._send, cycle, event))
 
     def _send(self, cycle, event):
         if self.cooperative:
@@ -47,8 +50,9 @@ class FenceNotifier:
             pass
 
     def check(self):
-        while self.futures and self.futures[0].done():
-            self.futures.pop(0).result()
+        with self.lock:
+            while self.futures and self.futures[0].done():
+                self.futures.pop(0).result()
 
     def close(self):
         try:

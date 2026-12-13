@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rank-local graph completion must not change the user-visible phase order."""
 
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -35,6 +37,48 @@ def completion(keys, rank):
     return [dict(s_ns=10 * stage, e_ns=10 * stage + rank, f_ns=10 * stage + rank + 1,
                  frames=(b"ab", b"cd") if stage == 3 and rank == 0 else None)
             for _, stage in keys]
+
+
+def test_eager_submission_does_not_block_older_retirement():
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    cloud, sock = controller(cycle_lookahead=True, eager_cycle=True, eager_lookahead=True,
+                             cycle_notify=True, background_eager=True)
+    admit(cloud, sock, "a", phase="prefill")
+    cloud.engine.rpc.reset_mock()
+    cloud.dispatch()
+    command, actions = cloud.engine.rpc.call_args.args
+    assert command == "start_eager_cycle"
+    keys = cloud.cycle_groups[0]
+    older = (keys[0][0] - 1, 3)
+    gate = Event()
+    rank = SimpleNamespace(layout=cloud.layout, forward_task=None, forward_cycle=None,
+                           running={older: True, keys[-1]: True}, cycle_notifier=None,
+                           _ready=Mock(return_value=True), retire=Mock(side_effect=lambda key: key),
+                           launch_eager_cycle=lambda _: gate.wait(2))
+    rank._finish_eager = lambda **kw: SegmentWorker._finish_eager(rank, **kw)
+    with ThreadPoolExecutor(max_workers=1) as rank.forward_pool:
+        SegmentWorker.start_eager_cycle(rank, actions)
+        try:
+            assert SegmentWorker.poll_cycle(rank, keys) is None
+            assert SegmentWorker.poll_cycle(rank, [older]) == [older]
+            assert rank.forward_task is not None
+        finally:
+            gate.set()
+        assert rank._finish_eager(wait=True)
+    assert SegmentWorker.poll_cycle(rank, keys) == list(keys)
+    assert rank.forward_cycle is None and rank.forward_task is None
+
+
+def test_failure_on_forward_thread_surfaces_before_another_cycle():
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    with pytest.raises(ValueError, match="background_eager"):
+        controller(background_eager=True)
+    rank = SimpleNamespace(forward_task=Future(), forward_cycle=6)
+    rank.forward_task.set_exception(RuntimeError("eager failed"))
+    with pytest.raises(RuntimeError, match="eager failed"):
+        SegmentWorker._finish_eager(rank, wait=False)
 
 
 def put_eligible(cloud, sock, name, phase="decode"):
@@ -260,7 +304,7 @@ def test_frozen_eager_cycle_keeps_actions_in_order_and_reuses_the_terminal_fence
     assert len({p["v_ns"] for p in plan}) == 1
     keys = cloud.cycle_groups[0]
     rank = SimpleNamespace(layout=cloud.layout, free_slots=[0, 1, 2, 3], launch=Mock(), cycle_notifier=Mock(),
-                           running={keys[-1]: SimpleNamespace(safe="fence")})
+                           running={key: SimpleNamespace(safe="fence") for key in keys})
     with pytest.raises(ValueError, match="complete eager suffix"):
         SegmentWorker.launch_eager_cycle(rank, actions[:-1])
     rank.launch.assert_not_called()
