@@ -87,3 +87,65 @@ def test_async_requires_stream_safe_uploads_and_one_fence(overlap, joint):
     with pytest.raises(ValueError, match="async_cycle"):
         Layout((2,), (8,), (8,), frozen_cycle_graph=True, overlap_uploads=overlap,
                retire_cycle_together=joint, async_cycle=True)
+
+
+def test_two_graphs_use_distinct_requests_and_a_bounded_fifo():
+    cloud, sock = controller(cycle_lookahead=True)
+    cloud.engine.rpc.reset_mock()
+    for name in ("one", "two", "three"):
+        admit(cloud, sock, name)
+        cloud.dispatch()
+    assert list(cloud.plan.queued) == ["three"]
+    assert len(cloud.graph_cycles) == 2 and len(cloud.inflight) == 8
+    assert [c.args[0] for c in cloud.engine.rpc.call_args_list] == ["launch_cycle", "launch_cycle"]
+    keys = cloud.graph_cycles[0]
+    cloud.engine.rpc.return_value = [completion(keys, i) for i in range(4)]
+    cloud.retire(sock)
+    assert cloud.ledger.sessions["one"].next_step == 1
+    assert cloud.ledger.sessions["two"].next_step == 0
+    cloud.dispatch()
+    assert [c[0][0] for c in cloud.graph_cycles] == [1, 2]
+    assert not cloud.plan.queued
+    for name in ("two", "three"):
+        keys = cloud.graph_cycles[0]
+        cloud.engine.rpc.return_value = [completion(keys, i) for i in range(4)]
+        cloud.retire(sock)
+        assert cloud.ledger.sessions[name].next_step == 1
+    assert not cloud.inflight and not cloud.graph_cycles
+    assert [c.args[0][0] for c in sock.send_multipart.call_args_list] == [b"one", b"two", b"three"]
+
+
+def test_mixed_plan_waits_for_the_graph_to_drain():
+    cloud, sock = controller(cycle_lookahead=True)
+    admit(cloud, sock, "one", 3)
+    cloud.dispatch()
+    admit(cloud, sock, "two", 2, phase="prefill")
+    admit(cloud, sock, "three", 0)
+    cloud.engine.rpc.reset_mock()
+    cloud.dispatch()
+    cloud.engine.rpc.assert_not_called()
+    assert cloud.plan.queued == {"two", "three"}
+    keys = cloud.graph_cycles[0]
+    cloud.engine.rpc.return_value = [completion(keys, i) for i in range(4)]
+    cloud.retire(sock)
+    cloud.dispatch()
+    assert cloud.engine.rpc.call_args.args[0] == "launch"
+    assert not cloud.graph_cycles and cloud.frozen
+
+
+def test_single_graph_mode_keeps_existing_dispatch_gate():
+    cloud, sock = controller()
+    admit(cloud, sock, "one", 3)
+    cloud.dispatch()
+    admit(cloud, sock, "two", 3)
+    cloud.dispatch()
+    assert len(cloud.graph_cycles) == 1 and cloud.plan.queued == {"two"}
+
+
+@pytest.mark.parametrize("slots,async_cycle,mode", [(1, True, "masked"), (2, False, "masked"),
+                                                   (2, True, "reserved")])
+def test_lookahead_rejects_incompatible_layouts(slots, async_cycle, mode):
+    with pytest.raises(ValueError, match="cycle_lookahead"):
+        Layout((2,), (8,), (8,), frozen_cycle_graph=True, overlap_uploads=True,
+               retire_cycle_together=True, async_cycle=async_cycle,
+               inflight=slots, cycle_boundary=mode, cycle_lookahead=True)

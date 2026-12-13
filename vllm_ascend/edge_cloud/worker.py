@@ -567,13 +567,23 @@ class SegmentWorker(NPUWorker):
                     self.expanded_cycles[s] = CycleGraph(self, s, expanded_capacities(cap.sizes), "reserved")
             for shape in sorted(set(self.layout.cycle_exact_shapes)):
                 self.shape_cycles[shape] = CycleGraph(self, len(self.cycles) - len(shape), shape, "exact")
+            if self.layout.cycle_lookahead:
+                # Separate captures own distinct inputs, pinned staging,
+                # graph outputs and tick storage. Weights and per-request KV
+                # are shared; both replays execute on the same compute stream.
+                self.next_cycles = {s: CycleGraph(self, s) for s in self.cycles}
 
     @torch.inference_mode()
     def launch_cycle(self, commands):
         from .cycle_graph import fits_reserved
         entered_ns = time.monotonic_ns()
         first = commands[0][0].stage
-        cap = self.cycles[first]
+        slot = self.cycle_serial % 2 if self.layout.cycle_lookahead else 0
+        cap = (self.next_cycles if slot else self.cycles)[first]
+        if self.layout.cycle_lookahead and any(
+            item.cycle_timing and (item.cycle_timing[3] - 1) % 2 == slot for item in self.running.values()
+        ):
+            raise RuntimeError("attempted to overwrite a live graph slot")
         if self.layout.cycle_boundary != "masked":
             counts = tuple(a.rows for a, _ in commands)
             if self.layout.cycle_boundary == "exact":
@@ -585,12 +595,19 @@ class SegmentWorker(NPUWorker):
         if not self.layout.async_cycle:
             self.upload.synchronize()
         upload_fence_ns = time.monotonic_ns()
-        with torch.npu.stream(self.compute):
+        stream = self.prepare_stream if self.layout.cycle_lookahead else self.compute
+        with torch.npu.stream(stream):
             before, staged, done = event(), event(), event()
             before.record()
-            refs = cap.stage(self, commands)
+            refs = cap.stage(self, commands, stream)
             staged.record()
             staged_ns = time.monotonic_ns()
+        with torch.npu.stream(self.compute):
+            actual_start = staged
+            if self.layout.cycle_lookahead:
+                self.compute.wait_event(staged)
+                actual_start = event()
+                actual_start.record()
             cap.graph.replay()
             replay_issued_ns = time.monotonic_ns()
             done.record()
@@ -613,13 +630,13 @@ class SegmentWorker(NPUWorker):
                 host = self._to_host(tuple(t[:n] for t in cap.output))
             safe = event()
             safe.record()
-        host_stamps = dict(rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
+        host_stamps = dict(graph_slot=slot, rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
                            staged_ns=staged_ns, replay_issued_ns=replay_issued_ns,
                            download_begin_ns=download_begin_ns, download_issued_ns=time.monotonic_ns())
         for i, (a, _) in enumerate(commands):
             final = a.stage == self.layout.b
             self.running[a.cycle, a.stage] = Running(
-                staged, staged, done, safe if final else done, host if final else None,
+                actual_start, actual_start, done, safe if final else done, host if final else None,
                 tuple(refs) if final else (), -1, "acl/cycle",
                 ((before, staged),) if i == 0 else (), fence=safe,
                 cycle_timing=(i, cap.host_ticks, anchored, self.cycle_serial, cap.boundary, cap.sizes, host_stamps),
@@ -677,6 +694,8 @@ class SegmentWorker(NPUWorker):
                            replay_end_ns=end_ns, marker_error_ns=bracket//2)
             if i == 0:
                 metrics.update(host_stamps)
+                metrics.update(stage_device_start_ns=self.clock(item.graph_copies[0][0]),
+                               stage_device_end_ns=self.clock(item.graph_copies[0][1]))
             start_ns, end_ns, duration = s, e, (e-s)/1e6
             if item.safe is item.end:
                 available_ns = end_ns

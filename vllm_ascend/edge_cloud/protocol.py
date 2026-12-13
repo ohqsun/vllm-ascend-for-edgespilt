@@ -44,8 +44,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     retire_cycle_together: bool = False
     recheck_before_freeze: bool = False
     async_cycle: bool = False
+    cycle_lookahead: bool = False
 
     def __post_init__(self):
+        if self.cycle_lookahead and (not self.async_cycle or self.cycle_boundary != "masked" or self.inflight < 2):
+            raise ValueError("cycle_lookahead needs async masked graphs and two in-flight slots")
         if self.async_cycle and (not self.retire_cycle_together or not self.overlap_uploads or self.overlap_b_only):
             raise ValueError("async_cycle needs joint retirement and rank-local uploads for every stage")
         if self.recheck_before_freeze and not self.frozen_cycle_graph:

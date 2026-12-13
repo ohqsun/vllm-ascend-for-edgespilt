@@ -104,7 +104,9 @@ class CycleGraph:
     def mark(self, index):
         self.kernel(torch.npu.current_stream().npu_stream, self.ticks[index].data_ptr())
 
-    def stage(self, worker, commands):
+    def stage(self, worker, commands, stream=None):
+        if stream is None:
+            stream = worker.compute
         refs = []
         physical = []
         previous_capacity = 0
@@ -130,7 +132,7 @@ class CycleGraph:
             for i, unit in zip(physical[action.inherited:], action.members[action.inherited:], strict=True):
                 pair, ready = worker.inputs.pop(unit.request)
                 worker.upload_traces.pop(unit.request, None)
-                worker.compute.wait_event(ready)
+                stream.wait_event(ready)
                 for dst, src in zip(bank.inputs[:, i:i + 1].unbind(), pair, strict=True):
                     dst.copy_(src)
                 refs.append(pair)

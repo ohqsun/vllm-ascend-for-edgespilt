@@ -52,7 +52,7 @@ class Cloud:
         self.awaiting_launch = False
         self.next_prefix = None
         self.frozen = deque()
-        self.cycle_to_retire = ()
+        self.graph_cycles = deque()
         self.cycle_reports = {}
         self.start_receipt = None
         self.partial_reports = {}
@@ -277,14 +277,23 @@ class Cloud:
                     offered=[(u.request, u.step) for u in pending if u.request not in self.uploads])
 
     def dispatch(self, *, early_a2=False):
-        if self.awaiting_launch or len(self.inflight) >= self.layout.inflight:
+        # Eager execution counts actions. A frozen graph instead owns one
+        # complete slot, regardless of whether it starts at A1 or directly at B.
+        ahead = self.layout.cycle_lookahead and len(self.graph_cycles) == 1
+        if self.awaiting_launch or (not ahead and len(self.inflight) >= self.layout.inflight):
             return
         prep_ns = time.monotonic_ns()
         if self.layout.frozen_cycle_graph:
             if not self.frozen:
-                if self.inflight:
+                if self.inflight and not ahead:
                     return
                 check = self.recheck_latest_batch() if self.layout.recheck_before_freeze else None
+                if ahead and (not self.plan.queued or any(
+                    u.phase != "decode" for q in self.plan.queues for _, _, u in q
+                )):
+                    # Never let a decode bypass a mixed/prefill decision. The
+                    # existing eager path owns scratch slots after the drain.
+                    return
                 plan = self.plan.freeze_cycle()
                 frozen = time.monotonic_ns()
                 if check is not None:
@@ -298,12 +307,12 @@ class Cloud:
                     self.engine.rpc("launch_cycle", commands)
                     returned = time.monotonic_ns()
                     if self.layout.retire_cycle_together:
-                        self.cycle_to_retire = tuple((a.cycle, a.stage) for a, _ in commands)
+                        self.graph_cycles.append(tuple((a.cycle, a.stage) for a, _ in commands))
                     for (a, tables), (_, decision) in zip(commands, plan, strict=True):
                         self.inflight[a.cycle, a.stage] = a
                         self.observe("plan", action=a, prep_ns=prep_ns, freeze_ns=frozen,
                                      pick_ns=frozen, v_ns=submitted, launch_return_ns=returned,
-                                     cycle_graph=True, kv_pages=sum(map(len, tables)), **decision)
+                                     cycle_graph=True, lookahead=ahead, kv_pages=sum(map(len, tables)), **decision)
                     return
                 self.frozen.extend((a, d, prep_ns, frozen) for a, d in plan)
             action, decision, prep_ns, frozen = self.frozen.popleft()
@@ -363,8 +372,8 @@ class Cloud:
     def retire(self, sock):
         if not self.inflight:
             return
-        if self.cycle_to_retire:
-            keys = self.cycle_to_retire
+        if self.graph_cycles:
+            keys = self.graph_cycles[0]
             if self.layout.async_cycle:
                 # A rank can complete and drop its local references before
                 # its peers. Keep the B bytes private until the whole TP group
@@ -384,7 +393,7 @@ class Cloud:
                 ranks = self.engine.rpc("retire_cycle", keys)
             for key, reports in zip(keys, zip(*ranks, strict=True), strict=True):
                 self.complete(sock, key, reports)
-            self.cycle_to_retire = ()
+            self.graph_cycles.popleft()
             return
         keys = list(self.inflight)
         ranks = self.engine.rpc("poll", keys)
