@@ -581,7 +581,9 @@ class SegmentWorker(NPUWorker):
             elif not fits_reserved(counts, cap.sizes):
                 cap = self.expanded_cycles[first]
         # Upload broadcasts and graph collectives use the same TP communicator.
-        self.upload.synchronize()
+        # Rank-local H2Ds do not: stage() waits only on the selected inputs.
+        if not self.layout.async_cycle:
+            self.upload.synchronize()
         upload_fence_ns = time.monotonic_ns()
         with torch.npu.stream(self.compute):
             before, staged, done = event(), event(), event()
@@ -597,7 +599,10 @@ class SegmentWorker(NPUWorker):
             cap.mark(-1)
             anchored = event()
             anchored.record()
-        anchored.synchronize()
+        # The download stream waits on this event. Its own fence protects the
+        # CPU read, input lifetimes, ticks and graph storage until retirement.
+        if not self.layout.async_cycle:
+            anchored.synchronize()
         download_begin_ns = time.monotonic_ns()
         host = None
         with torch.npu.stream(self.download):
@@ -631,6 +636,13 @@ class SegmentWorker(NPUWorker):
         # launch_cycle gives every stage the same fence, recorded after the
         # graph timestamps and rank-zero B output have reached host memory.
         self.running[keys[-1]].fence.synchronize()
+        return [self.retire(key) for key in keys]
+
+    def poll_cycle(self, keys):
+        """Release a rank's completed graph once, even when ranks finish out of step."""
+        final = keys[-1]
+        if final not in self.running or not self._ready(final):
+            return None
         return [self.retire(key) for key in keys]
 
     def retire(self, key):

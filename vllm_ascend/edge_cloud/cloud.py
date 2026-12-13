@@ -53,6 +53,7 @@ class Cloud:
         self.next_prefix = None
         self.frozen = deque()
         self.cycle_to_retire = ()
+        self.cycle_reports = {}
         self.start_receipt = None
         self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
@@ -364,7 +365,23 @@ class Cloud:
             return
         if self.cycle_to_retire:
             keys = self.cycle_to_retire
-            ranks = self.engine.rpc("retire_cycle", keys)
+            if self.layout.async_cycle:
+                # A rank can complete and drop its local references before
+                # its peers. Keep the B bytes private until the whole TP group
+                # has reported. A poll never waits for a device event.
+                updates = self.engine.rpc("poll_cycle", keys)
+                for rank, report in enumerate(updates):
+                    if report is None:
+                        continue
+                    if rank in self.cycle_reports or len(report) != len(keys):
+                        raise RuntimeError("inconsistent graph completion")
+                    self.cycle_reports[rank] = report
+                if len(self.cycle_reports) < len(updates):
+                    return
+                ranks = [self.cycle_reports[i] for i in range(len(updates))]
+                self.cycle_reports.clear()
+            else:
+                ranks = self.engine.rpc("retire_cycle", keys)
             for key, reports in zip(keys, zip(*ranks, strict=True), strict=True):
                 self.complete(sock, key, reports)
             self.cycle_to_retire = ()
