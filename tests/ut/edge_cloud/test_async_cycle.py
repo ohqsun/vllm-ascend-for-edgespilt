@@ -683,6 +683,50 @@ def test_early_refill_skips_pending_lifecycle_or_mixed_work(reason):
     assert cloud.plan.queued == {"three"}
 
 
+@pytest.mark.parametrize("mode", ["ready", "partial", "disabled", "prefill", "cancelled", "mixed"])
+def test_refill_after_eager_checks_only_decode_and_never_bypasses_a_rank(mode):
+    with pytest.raises(ValueError, match="refill_after_eager"):
+        controller(refill_after_eager=True)
+    cloud, sock = controller(cycle_lookahead=True, eager_cycle=True, eager_lookahead=True,
+                             refill_on_completion=True, refill_after_eager=mode != "disabled")
+    admit(cloud, sock, "old", phase="prefill")
+    cloud.dispatch()
+    admit(cloud, sock, "active", phase="prefill" if mode == "mixed" else "decode")
+    cloud.dispatch()
+    keys = cloud.cycle_groups[0]
+    cloud.open(b"third", Message("open", "third", model_key="weights", entry=2, length=2))
+    cloud.admit(sock)
+    sock.reset_mock()
+    unit = Work("third", 0, 2, 0, 1, "prefill" if mode == "prefill" else "decode", True)
+    cloud.ledger.begin(unit)
+    cloud.uploads["third"] = unit
+    if mode == "cancelled":
+        cloud.cancelled.add("active")
+    order = []
+
+    def rpc(method, args):
+        order.append(method)
+        if method == "poll_cycle":
+            return [completion(keys, i) for i in range(4)]
+        assert method == "input_ready" and args == ["third"]
+        return [{"third": i + 1} if i < 3 or mode == "ready" else {} for i in range(4)]
+
+    def submit(method, commands):
+        assert method == "launch_cycle" and commands[-1][0].members == (unit,)
+        assert cloud.ledger.sessions["old"].active is not None
+        order.append("refill")
+        return SimpleNamespace(result=lambda: [None] * 4)
+
+    cloud.engine.rpc.side_effect = rpc
+    cloud.engine.submit.side_effect = submit
+    sock.send_multipart.side_effect = lambda msg: order.append(msg[0])
+    cloud.retire(sock)
+    assert order == (["poll_cycle"] + (["input_ready"] if mode in ("ready", "partial") else [])
+                     + (["refill"] if mode == "ready" else []) + [b"old"])
+    assert ("third" in cloud.uploads) == (mode != "ready")
+    assert len(cloud.cycle_groups) == (2 if mode == "ready" else 1)
+
+
 @pytest.mark.parametrize("pack", [True, False])
 def test_mixed_plan_waits_for_the_graph_to_drain(pack):
     cloud, sock = controller(cycle_lookahead=True, pack_decode_uploads=pack)

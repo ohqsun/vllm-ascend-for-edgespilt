@@ -469,14 +469,26 @@ class Cloud:
         # existing independent decode queue its normal FCFS decision before
         # the owner formats per-stage reports and sends the previous B.
         if (not self.layout.refill_on_completion or len(self.cycle_groups) != 2
-                or self.uploads or self.waiting or self.cancelled or not self.plan.queued):
+                or self.waiting or self.cancelled or not (self.plan.queued or self.uploads)):
             return False
+        finished, active = self.cycle_groups
+        if any(u.phase != "decode" for u in self.inflight[active[-1]].members):
+            return False
+        eager = any(u.phase != "decode" for u in self.inflight[finished[-1]].members)
+        if (eager and not self.layout.refill_after_eager) or (self.uploads and not eager):
+            return False
+        if any(u.phase != "decode" for q in self.plan.queues for _, _, u in q):
+            return False
+        if self.uploads:
+            if any(u.phase != "decode" for u in self.uploads.values()):
+                return False
+            # A large, already downloaded mixed result can delay sending a
+            # second graph. Move one existing readiness pass before egress.
+            # Never wait in a loop or issue while any input remains unknown.
+            self.ready()
         cutoff = time.monotonic() - self.lease_seconds
-        if any(session.last_seen < cutoff for session in self.sessions.values()):
-            return False
-        if any(u.phase != "decode" for keys in self.cycle_groups for u in self.inflight[keys[-1]].members):
-            return False
-        return all(u.phase == "decode" for q in self.plan.queues for _, _, u in q)
+        return bool(self.plan.queued) and not self.uploads and all(
+            session.last_seen >= cutoff for session in self.sessions.values())
 
     def retire(self, sock):
         if not self.inflight:
