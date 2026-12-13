@@ -43,6 +43,7 @@
     "b38": {"title": "后台提交时用通知等待命令", "parent": "b22", "role": "cloud", "option": "idle_rpc_reader", "enabled": true},
     "b39": {"title": "在 B10 上增加第三个解码图槽", "parent": "b10", "role": "cloud", "option": "third_decode_slot", "enabled": true},
     "b40": {"title": "在 B22 上增加第三个解码图槽", "parent": "b22", "role": "cloud", "option": "third_decode_slot", "enabled": true},
-    "b41": {"title": "在 B38 上增加第三个解码图槽", "parent": "b38", "role": "cloud", "option": "third_decode_slot", "enabled": true}
+    "b41": {"title": "在 B38 上增加第三个解码图槽", "parent": "b38", "role": "cloud", "option": "third_decode_slot", "enabled": true},
+    "b42": {"title": "相邻命令间短暂查收", "parent": "b37", "role": "cloud", "option": "burst_rpc_reader", "enabled": true}
   }
 }
