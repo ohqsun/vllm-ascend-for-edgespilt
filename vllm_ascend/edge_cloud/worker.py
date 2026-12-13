@@ -29,7 +29,7 @@ from .model import load_partition, local_stages
 from .output_region import map_output, publish
 from .pages import BatchRows
 from .protocol import Action, Layout, Work
-from .timing import EventClock, graph_end_anchor
+from .timing import EventClock, ReplayTiming, graph_end_anchor
 from .transport import check_frames
 
 Tables = tuple[tuple[int, ...], ...]
@@ -982,6 +982,8 @@ class SegmentWorker(NPUWorker):
         # launch_cycle gives every stage the same fence, recorded after the
         # graph timestamps and rank-zero B output have reached host memory.
         self.running[keys[-1]].fence.synchronize()
+        if self.layout.reuse_cycle_timing:
+            return self._read_graph_group(keys)
         return [self.retire(key) for key in keys]
 
     def poll_cycle(self, keys):
@@ -1001,9 +1003,17 @@ class SegmentWorker(NPUWorker):
         final = keys[-1]
         if final not in self.running or not self._ready(final):
             return None
+        if self.layout.reuse_cycle_timing and self.running[final].cycle_timing:
+            return self._read_graph_group(keys)
         return [self.retire(key) for key in keys]
 
-    def retire(self, key):
+    def _read_graph_group(self, keys):
+        # The final D2H fence protects all markers. A position in the host
+        # array is shared only among the actions of this one frozen replay.
+        timing = ReplayTiming.read(self.clock, [self.running[k] for k in keys])
+        return [self.retire(k, timing=timing) for k in keys]
+
+    def retire(self, key, *, timing=None):
         item = self.running.pop(key)
         if item.slot >= 0:
             self.free_slots.append(item.slot)
@@ -1011,9 +1021,13 @@ class SegmentWorker(NPUWorker):
             self.boundary_free.append(item.consumed_boundary)
         if item.workspace is not None:
             self.decode_free.append(item.workspace)
-        start_ns = self.clock(item.start)
-        duration = item.start.elapsed_time(item.end)
-        end_ns = start_ns + round(duration * 1e6)
+        if timing is None:
+            start_ns = self.clock(item.start)
+            duration = item.start.elapsed_time(item.end)
+            end_ns = start_ns + round(duration * 1e6)
+        else:
+            start_ns, end_ns = timing.start_ns, timing.end_ns
+            duration = (end_ns - start_ns) / 1e6
         metrics = {}
         if item.eager_timing:
             metrics["eager_enter_ns"], metrics["eager_issued_ns"] = item.eager_timing
@@ -1022,14 +1036,19 @@ class SegmentWorker(NPUWorker):
             i, ticks, anchored, serial, boundary, sizes, host_stamps = item.cycle_timing
             # The 910B system counter runs at 50 MHz. All adjacent graph
             # deltas use unmodified device counters with either reference.
-            if anchored is item.end:
+            if timing is not None:
+                ref_tick, ref_ns, bracket = timing.anchor_tick, timing.anchor_ns, timing.uncertainty_ns
+            elif anchored is item.end:
                 ref_tick = int(ticks[-2, 0])
                 ref_ns, bracket = graph_end_anchor(start_ns, end_ns, int(ticks[0, 0]), ref_tick)
             else:
                 bracket = round(item.end.elapsed_time(anchored) * 1e6)
                 ref_ns = end_ns + bracket // 2
                 ref_tick = int(ticks[-1, 0])
-            a, b = int(ticks[2*i, 0]), int(ticks[2*i+1, 0])
+            if timing is None:
+                a, b = int(ticks[2*i, 0]), int(ticks[2*i+1, 0])
+            else:
+                a, b = timing.stamps[2*i:2*i+2]
             s, e = ref_ns + (a-ref_tick)*20, ref_ns + (b-ref_tick)*20
             if not (0 < a < b <= ref_tick and start_ns-bracket-200000 <= s <= e <= end_ns+bracket+200000):
                 raise RuntimeError(f"ACL device stamps outside replay: {a}, {b}, {ref_tick}, {s-start_ns}, {e-end_ns}")
@@ -1041,6 +1060,7 @@ class SegmentWorker(NPUWorker):
                            replay_end_ns=end_ns, marker_error_ns=bracket//2)
             if i == 0:
                 metrics.update(host_stamps)
+                metrics["shared_cycle_timing"] = timing is not None
                 metrics["worker_cpu_ns"] = time.process_time_ns()
                 metrics.update(stage_device_start_ns=self.clock(item.graph_copies[0][0]),
                                stage_device_end_ns=self.clock(item.graph_copies[0][1]))
@@ -1077,7 +1097,7 @@ class SegmentWorker(NPUWorker):
             **metrics, "s_ns": start_ns, "e_ns": end_ns,
             "f_ns": available_ns,
             "npu_ms": duration,
-            "layout_ms": item.start.elapsed_time(item.packed),
+            "layout_ms": item.start.elapsed_time(item.packed) if timing is None else timing.layout_ms,
             "graph_staging_ms": sum(a.elapsed_time(b) for a, b in item.graph_copies),
             "clock_error_ns": self.timer.error_ns, "mode": item.mode,
             "frames": frames,

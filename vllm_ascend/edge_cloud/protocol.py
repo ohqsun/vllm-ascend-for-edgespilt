@@ -65,10 +65,13 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     single_session_result: bool = False
     single_graph_upload: bool = False
     single_metadata_lookahead: bool = False
+    reuse_cycle_timing: bool = False
     edge_linked_decode: bool = False
     edge_submit_successor: bool = False
 
     def __post_init__(self):
+        if self.reuse_cycle_timing and not (self.retire_cycle_together and self.frozen_cycle_graph):
+            raise ValueError("reuse_cycle_timing requires grouped retirement of frozen graphs")
         if self.single_metadata_lookahead and not (self.single_graph_upload and self.single_session_result):
             raise ValueError("single_metadata_lookahead requires a direct upload and single-session result")
         if self.single_graph_upload and not (self.decode_upload_receipt and self.compact_cycle_inputs
