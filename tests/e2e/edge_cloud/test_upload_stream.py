@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from types import MethodType, SimpleNamespace
 
+import pytest
 import torch
 
 from vllm_ascend.edge_cloud.protocol import Layout, Work
@@ -20,11 +21,13 @@ def test_host_only_upload_timing_avoids_device_events(edge_cloud_target, monkeyp
     assert not trace["device"] and [r[0] for r in trace["host"]] == ["wire", "pin", "h2d_submit"]
 
 
-def test_packed_wire_order_and_lifetime(edge_cloud_target):
+@pytest.mark.parametrize("compact", [False, True])
+def test_packed_wire_order_and_lifetime(edge_cloud_target, compact):
     """Verify both planes for every request on an actual upload stream."""
-    cfg = Layout((2, 4), (8, 16), (4, 8), overlap_uploads=True, pack_decode_uploads=True)
+    cfg = Layout((2, 4), (8, 16), (4, 8), overlap_uploads=True, pack_decode_uploads=True,
+                 frozen_cycle_graph=compact, compact_cycle_inputs=compact)
     worker = SimpleNamespace(layout=cfg, device=torch.device("npu:0"), dtype=torch.float16,
-                             width=4, inputs={}, upload=torch.npu.Stream(), _refresh_clock=lambda: None)
+                             width=4, inputs={}, input_groups={}, upload=torch.npu.Stream(), _refresh_clock=lambda: None)
     worker._from_wire = MethodType(SegmentWorker._from_wire, worker)
     items = []
     expected = {}

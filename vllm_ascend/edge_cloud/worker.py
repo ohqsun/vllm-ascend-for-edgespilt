@@ -146,6 +146,7 @@ class SegmentWorker(NPUWorker):
             self.boundary_free = [self.scratch.new_empty((2, capacity, self.width))
                                   for _ in range(layout.inflight + 1)]
         self.inputs = {}
+        self.input_groups = {}
         self.upload_traces = {}
         self.carry = {}
         self.running: dict[tuple[int, int], Running] = {}
@@ -373,14 +374,26 @@ class SegmentWorker(NPUWorker):
         self._refresh_clock()
         with torch.npu.stream(self.upload):
             begin = time.monotonic_ns() if trace is not None else None
-            frames = bytearray().join(f for _, pair in items for f in pair)
+            compact = self.layout.compact_cycle_inputs
+            if compact:
+                # Preserve arrival order within each entry. The controller still
+                # applies FCFS and capacity independently of this memory layout.
+                items = sorted(items, key=lambda item: item[0].entry)
+                frames = bytearray().join(pair[j] for j in (0, 1) for _, pair in items)
+            else:
+                frames = bytearray().join(f for _, pair in items for f in pair)
             if trace is not None:
                 trace["host"].append(("wire", begin, time.monotonic_ns()))
-            values = self._from_wire(frames, 2 * len(items), trace).view(len(items), 2, self.width)
+            values = self._from_wire(frames, 2 * len(items), trace)
+            values = values.view(2, len(items), self.width) if compact else values.view(len(items), 2, self.width)
             ready = event()
             ready.record()
             for i, (unit, _) in enumerate(items):
-                self.inputs[unit.request] = ((values[i, :1], values[i, 1:]), ready)
+                if compact:
+                    self.input_groups[unit.request] = (values, i)
+                    self.inputs[unit.request] = (values[:, i:i + 1].unbind(), ready)
+                else:
+                    self.inputs[unit.request] = ((values[i, :1], values[i, 1:]), ready)
         if trace is not None:
             trace["issued_ns"] = time.monotonic_ns()
             for unit, _ in items:
@@ -435,6 +448,7 @@ class SegmentWorker(NPUWorker):
     def drop_input(self, request):
         # A cancelled transfer may still own device buffers on its upload stream.
         self.inputs.pop(request, None)
+        self.input_groups.pop(request, None)
         self.upload_traces.pop(request, None)
         self.generators.pop(request, None)
 
@@ -493,6 +507,7 @@ class SegmentWorker(NPUWorker):
             chunks.append(self.carry.pop(action.cycle))
         for unit in action.members[action.inherited:]:
             chunks.append(self.inputs.pop(unit.request))
+            self.input_groups.pop(unit.request, None)
             if self.layout.trace_upload:
                 self.upload_traces.pop(unit.request)
         boundary = self.boundary_inputs.pop(action.cycle, None)
@@ -630,7 +645,8 @@ class SegmentWorker(NPUWorker):
                 host = self._to_host(tuple(t[:n] for t in cap.output))
             safe = event()
             safe.record()
-        host_stamps = dict(graph_slot=slot, rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
+        host_stamps = dict(graph_slot=slot, graph_input_groups=cap.input_groups,
+                           rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
                            staged_ns=staged_ns, replay_issued_ns=replay_issued_ns,
                            download_begin_ns=download_begin_ns, download_issued_ns=time.monotonic_ns())
         for i, (a, _) in enumerate(commands):

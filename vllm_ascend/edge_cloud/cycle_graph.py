@@ -7,6 +7,7 @@ from pathlib import Path
 
 import torch
 
+from .graph_inputs import GraphRows, copy_additions
 from .pages import BatchRows
 
 
@@ -56,15 +57,18 @@ class CycleGraph:
         # This tensor is allocated outside the graph pool. Retain its storage
         # for every replay, including after other suffix graphs are captured.
         self.kv_index = torch.arange(extent, dtype=torch.int32, device=worker.device)
+        self.metadata = GraphRows(layout, worker.device, self.sizes) if layout.compact_cycle_inputs else None
         for s, n in enumerate(self.sizes, first):
             if n > min(layout.block_size, layout.tokens[-1]):
                 raise ValueError("physical cycle rows exceed rotary workspace or scratch page capacity")
             scratch = range(n)  # Page zero is reserved on every layer.
             rows = BatchRows(list(range(n + 1)), [0] * n, [1] * n, list(scratch),
                              [[0] * layout.pages_per_full_context for _ in scratch])
-            batch = worker.attn[s].prepare(rows)
+            batch = (self.metadata.batch(s - first, worker.attn[s]) if self.metadata is not None
+                     else worker.attn[s].prepare(rows))
             devices = (batch.positions, batch.tables, batch.slots)
-            hosts = tuple(torch.empty_like(t, device="cpu", pin_memory=True) for t in devices)
+            hosts = (() if self.metadata is not None else
+                     tuple(torch.empty_like(t, device="cpu", pin_memory=True) for t in devices))
             self.banks.append(Bank(worker.scratch.new_zeros((2, n, worker.width)), batch,
                                    hosts, devices, scratch))
 
@@ -108,6 +112,15 @@ class CycleGraph:
         if stream is None:
             stream = worker.compute
         refs = []
+        self.input_groups = 0
+        if getattr(self, "metadata", None) is not None:
+            waited = {}
+            for i, (bank, (action, tables)) in enumerate(zip(self.banks, commands, strict=True)):
+                self.metadata.fill(i, worker._rows(action.members, tables))
+                self.input_groups += copy_additions(worker, bank.inputs, action, stream, waited, refs)
+            self.metadata.upload()
+            self.output_rows = None
+            return refs
         physical = []
         previous_capacity = 0
         for bank, (action, tables) in zip(self.banks, commands, strict=True):
@@ -133,6 +146,7 @@ class CycleGraph:
                 pair, ready = worker.inputs.pop(unit.request)
                 worker.upload_traces.pop(unit.request, None)
                 stream.wait_event(ready)
+                self.input_groups += 1
                 for dst, src in zip(bank.inputs[:, i:i + 1].unbind(), pair, strict=True):
                     dst.copy_(src)
                 refs.append(pair)
