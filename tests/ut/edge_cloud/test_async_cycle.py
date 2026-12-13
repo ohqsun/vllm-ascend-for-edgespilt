@@ -601,6 +601,46 @@ def test_notification_waiter_must_not_sleep_on_a_runnable_second_slot():
     assert len(cloud.cycle_groups) == 2 and not cloud.can_plan_ahead()
 
 
+def test_third_graph_reuses_only_a_retired_slot_and_never_a_live_capture():
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    with pytest.raises(ValueError, match="third_decode_slot"):
+        controller(third_decode_slot=True)
+    cloud, sock = controller(cycle_lookahead=True, third_decode_slot=True)
+    assert cloud.layout.graph_slots == 3 and cloud.layout.cloud_stage_slots == 2
+    rank = SimpleNamespace(layout=cloud.layout, cycles={0: "a"}, next_cycles={0: "b"}, third_cycles={0: "c"})
+    assert [SegmentWorker._graph_capture(rank, i, 0) for i in range(6)] == list("abcabc")
+    for i in range(4):
+        admit(cloud, sock, str(i), entry=(i + 1) % 4)
+        assert cloud.can_plan_ahead() == (0 < i < 3)
+        cloud.dispatch()
+    assert len(cloud.cycle_groups) == 3 and cloud.plan.queued == {"3"}
+    first, second, third = cloud.cycle_groups
+    cloud.engine.rpc.return_value = [completion(first, 0), None, None, None]
+    cloud.retire(sock)
+    cloud.dispatch()
+    assert len(cloud.cycle_groups) == 3 and cloud.plan.queued == {"3"}
+    assert not cloud.can_plan_ahead()
+    sock.send_multipart.assert_not_called()
+    cloud.engine.rpc.return_value = [None, *(completion(first, i) for i in (1, 2, 3))]
+    cloud.retire(sock)
+    assert cloud.can_plan_ahead()
+    cloud.dispatch()
+    assert list(cloud.cycle_groups)[:2] == [second, third]
+    assert cloud.cycle_groups[-1][-1] == (3, 3)
+    assert [cloud.ledger.sessions[str(i)].next_step for i in range(4)] == [1, 0, 0, 0]
+
+
+@pytest.mark.parametrize("prompt_at", [0, 1, 2])
+def test_third_graph_never_skips_or_admits_a_mixed_cycle(prompt_at):
+    cloud, sock = controller(eager_cycle=True, cycle_lookahead=True, eager_lookahead=True, third_decode_slot=True)
+    for i in range(3):
+        admit(cloud, sock, str(i), phase="prefill" if i == prompt_at else "decode")
+        cloud.dispatch()
+    assert len(cloud.cycle_groups) == 2 and not cloud.can_plan_ahead()
+    assert cloud.plan.queued == {"2"} and cloud.layout.cloud_stage_slots == 8
+
+
 def test_partial_group_cancellation_retains_kv_until_final_fence():
     cloud, sock = controller()
     admit(cloud, sock, "one", 3)

@@ -475,7 +475,7 @@ class SegmentWorker(NPUWorker):
             raise RuntimeError("single graph upload requires an idle worker and one decode row")
         check_frames(frames, 1, self.width, self.dtype.itemsize)
         self._refresh_clock()
-        cap = (self.next_cycles if self.cycle_serial % 2 else self.cycles)[unit.entry]
+        cap = self._graph_capture(self.cycle_serial, unit.entry)
         bank = cap.banks[0]
         with torch.npu.stream(self.upload):
             self.single_row.copy(frames, bank)
@@ -516,7 +516,7 @@ class SegmentWorker(NPUWorker):
         if unit.end >= self.layout.max_model_len or unit.end % self.layout.block_size == 0:
             return False
         successor = Work(unit.request, unit.step + 1, unit.entry, unit.end, 1, "decode", True)
-        target = (self.next_cycles if self.cycle_serial % 2 else self.cycles)[unit.entry]
+        target = self._graph_capture(self.cycle_serial, unit.entry)
         tables = tuple(t for _, t in commands)
         with torch.npu.stream(self.prepare_stream):
             for index, mapping in enumerate(tables):
@@ -800,14 +800,15 @@ class SegmentWorker(NPUWorker):
         """Accept one frozen cycle in TP order without joining a busy producer.
 
         Only a mixed cycle or work behind a busy producer needs a thread hop.
-        Host completion and device completion remain separate. At most two
-        frozen cycles own slots, including a command queued but not yet run.
+        Host completion and device completion remain separate. Even a
+        command queued but not yet run consumes a slot.
         """
         if not self.layout.queue_eager_successor or not commands:
             raise RuntimeError("expected a frozen cycle for the ordered producer")
         self._advance_submissions()
         cycle = commands[0][0].cycle
-        if len(self.forward_queue) >= 2 or (self.forward_queue and cycle <= max(self.forward_queue)):
+        if (len(self.forward_queue) >= self.layout.graph_slots
+                or (self.forward_queue and cycle <= max(self.forward_queue))):
             raise RuntimeError("out-of-order or excess submission")
         previous = self.forward_task
         if graph and previous is None:
@@ -873,6 +874,16 @@ class SegmentWorker(NPUWorker):
                 # graph outputs and tick storage. Weights and per-request KV
                 # are shared; both replays execute on the same compute stream.
                 self.next_cycles = {s: CycleGraph(self, s) for s in self.cycles}
+                if self.layout.third_decode_slot:
+                    self.third_cycles = {s: CycleGraph(self, s) for s in self.cycles}
+
+    def _graph_capture(self, serial, first):
+        slot = serial % self.layout.graph_slots
+        if slot == 0:
+            return self.cycles[first]
+        if slot == 1:
+            return self.next_cycles[first]
+        return self.third_cycles[first]
 
     @torch.inference_mode()
     def launch_cycle(self, commands, *, notify=True):
@@ -881,10 +892,11 @@ class SegmentWorker(NPUWorker):
         if self.layout.background_eager and not self.layout.queue_eager_successor:
             self._finish_eager(wait=True)
         first = commands[0][0].stage
-        slot = self.cycle_serial % 2 if self.layout.cycle_lookahead else 0
-        cap = (self.next_cycles if slot else self.cycles)[first]
+        slot = self.cycle_serial % self.layout.graph_slots
+        cap = self._graph_capture(self.cycle_serial, first)
         if self.layout.cycle_lookahead and any(
-            item.cycle_timing and (item.cycle_timing[3] - 1) % 2 == slot for item in tuple(self.running.values())
+            item.cycle_timing and (item.cycle_timing[3] - 1) % self.layout.graph_slots == slot
+            for item in tuple(self.running.values())
         ):
             raise RuntimeError("attempted to overwrite a live graph slot")
         if self.layout.cycle_boundary != "masked":

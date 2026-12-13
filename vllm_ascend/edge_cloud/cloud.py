@@ -337,8 +337,16 @@ class Cloud:
     def can_plan_ahead(self):
         if self.single_result is not None:
             return False
-        if not (self.layout.cycle_lookahead and len(self.cycle_groups) == 1 and self.plan.queued):
+        depth = len(self.cycle_groups)
+        if not (0 < depth < self.layout.graph_slots and self.plan.queued):
             return False
+        if depth == 2:
+            # A third capture holds independent graph inputs and output only.
+            # Do not skip a prompt, resize eager workspaces, or speculate on
+            # the next token of any in-flight request.
+            return (all(u.phase == "decode" for keys in self.cycle_groups
+                        for u in self.inflight[keys[-1]].members)
+                    and all(u.phase == "decode" for q in self.plan.queues for _, _, u in q))
         if self.layout.eager_lookahead:
             # Eager actions own disjoint stage slots and share the same
             # ordered completion queue and compute stream as graph cycles.
@@ -352,7 +360,7 @@ class Cloud:
     def dispatch(self, *, early_a2=False, refill_received_ns=None):
         # Step-by-step execution counts actions. Grouped submission owns a
         # full cycle slot, whether the plan starts at A1 or directly at B.
-        ahead = self.layout.cycle_lookahead and len(self.cycle_groups) == 1
+        ahead = 0 < len(self.cycle_groups) < self.layout.graph_slots
         if self.awaiting_launch or (not ahead and len(self.inflight) >= self.layout.inflight):
             return
         prep_ns = time.monotonic_ns()
@@ -407,6 +415,7 @@ class Cloud:
                         self.observe("plan", action=a, prep_ns=prep_ns, freeze_ns=frozen,
                                      pick_ns=frozen, v_ns=submitted, launch_return_ns=returned,
                                      cycle_graph=graph, eager_cycle=not graph, lookahead=ahead,
+                                     graph_queue_depth=len(self.cycle_groups) if self.layout.third_decode_slot else None,
                                      single_result=single,
                                      asynchronous=(refill_received_ns is not None or single or bool(queued_ranks)
                                                    or (not graph and self.layout.background_eager)),

@@ -99,7 +99,7 @@ class CycleWaiter:
         # Recover from a late fence hint promptly only when both slots are
         # occupied and independent work is already queued. An early status
         # probe still has to collect a real completion from every TP rank.
-        urgent = pressure and len(cycles) == 2
+        urgent = pressure and len(cycles) >= 2
         interval_ns = (1 if urgent else self.probe_ms) * 1_000_000
         if self.head != first:
             self.head = first
@@ -112,7 +112,7 @@ class CycleWaiter:
         self.polls += 1
         self.wait_ns += stamp - now
         if self.wake.fileno() in events:
-            # At most two slots are live. Bound the work even on stale data.
+            # At most three slots are live. Bound the work even on stale data.
             for _ in range(8):
                 try:
                     raw, peer = self.wake.recvfrom(_TRACE.size + 1)

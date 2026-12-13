@@ -75,8 +75,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     refill_after_eager: bool = False
     edge_linked_decode: bool = False
     edge_submit_successor: bool = False
+    third_decode_slot: bool = False
 
     def __post_init__(self):
+        if self.third_decode_slot and not self.cycle_lookahead:
+            raise ValueError("third_decode_slot requires masked cycle_lookahead")
         if self.refill_after_eager and not (self.refill_on_completion and self.eager_lookahead):
             raise ValueError("refill_after_eager requires refill_on_completion and eager_lookahead")
         if self.refill_on_completion and (not self.cycle_lookahead or self.dispatch_before_egress):
@@ -210,6 +213,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     @property
     def b(self) -> int:
         return len(self.cuts) - 1
+
+    @property
+    def graph_slots(self) -> int:
+        """Independent captures per entry. Eager workspace sizing is separate."""
+        return 1 + int(self.cycle_lookahead) + int(self.third_decode_slot)
 
     @property
     def cloud_stage_slots(self) -> int:
