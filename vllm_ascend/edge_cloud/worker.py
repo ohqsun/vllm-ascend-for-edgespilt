@@ -185,6 +185,16 @@ class SegmentWorker(NPUWorker):
         self.cycle_notifier = None
         self.shared_output = None
         self.shared_input = None
+        self.reader_wait = None
+        if layout.idle_rpc_reader and extra["entries"] is None:
+            from vllm.distributed.device_communicators import shm_broadcast
+            from vllm.v1.executor.multiproc_executor import WorkerProc
+
+            from .reader_wait import install_once
+
+            if shm_broadcast.SPINLOOP_EXT_ENABLED or self.parallel_config.nnodes_within_dp != 1:
+                raise ValueError("idle_rpc_reader requires vLLM 0.23.0 with a local Python SHM reader")
+            install_once(self, WorkerProc)
         if (layout.concurrent_ingress or layout.background_eager) and extra["entries"] is None:
             self.forward_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cloud-forward",
                                                    initializer=torch.npu.set_device, initargs=(self.device,))
@@ -233,6 +243,8 @@ class SegmentWorker(NPUWorker):
         self.put_inputs(read_group(self.shared_input, offset, units, self.width * self.dtype.itemsize))
 
     def set_cycle_wakeup(self, address):
+        if self.layout.idle_rpc_reader and self.reader_wait is None:
+            raise RuntimeError("vLLM MP reader did not install its bounded idle wait")
         if self.rank != 0:
             return None
         from .cycle_progress import FenceNotifier
@@ -1066,6 +1078,9 @@ class SegmentWorker(NPUWorker):
                 metrics.update(host_stamps)
                 metrics["shared_cycle_timing"] = timing is not None
                 metrics["worker_cpu_ns"] = time.process_time_ns()
+                if getattr(self, "reader_wait", None) is not None:
+                    metrics["mp_idle_calls"] = self.reader_wait.calls
+                    metrics["mp_idle_ns"] = self.reader_wait.elapsed_ns
                 metrics.update(stage_device_start_ns=self.clock(item.graph_copies[0][0]),
                                stage_device_end_ns=self.clock(item.graph_copies[0][1]))
             start_ns, end_ns, duration = s, e, (e-s)/1e6
