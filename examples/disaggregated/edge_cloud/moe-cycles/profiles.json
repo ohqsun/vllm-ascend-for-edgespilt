@@ -40,6 +40,9 @@
     "b35": {"title": "记录通知时缩短双槽积压查询", "parent": "b34", "role": "cloud", "option": "probe_on_pressure", "enabled": true},
     "b36": {"title": "记录通知时改用阻塞事件等待", "parent": "b34", "role": "cloud", "option": "cooperative_cycle_notify", "enabled": false},
     "b37": {"title": "有序后继的命令读取改用通知等待", "parent": "b23", "role": "cloud", "option": "idle_rpc_reader", "enabled": true},
-    "b38": {"title": "后台提交时用通知等待命令", "parent": "b22", "role": "cloud", "option": "idle_rpc_reader", "enabled": true}
+    "b38": {"title": "后台提交时用通知等待命令", "parent": "b22", "role": "cloud", "option": "idle_rpc_reader", "enabled": true},
+    "b39": {"title": "在 B10 上增加第三个解码图槽", "parent": "b10", "role": "cloud", "option": "third_decode_slot", "enabled": true},
+    "b40": {"title": "在 B22 上增加第三个解码图槽", "parent": "b22", "role": "cloud", "option": "third_decode_slot", "enabled": true},
+    "b41": {"title": "在 B38 上增加第三个解码图槽", "parent": "b38", "role": "cloud", "option": "third_decode_slot", "enabled": true}
   }
 }
