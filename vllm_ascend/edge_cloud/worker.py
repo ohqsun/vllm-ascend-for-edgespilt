@@ -27,7 +27,7 @@ from .device import DecodeWorkspace, SegmentAttention, causal_mask
 from .model import load_partition, local_stages
 from .pages import BatchRows
 from .protocol import Action, Layout, Work
-from .timing import EventClock
+from .timing import EventClock, graph_end_anchor
 from .transport import check_frames
 
 Tables = tuple[tuple[int, ...], ...]
@@ -641,9 +641,15 @@ class SegmentWorker(NPUWorker):
             done.record()
             cap.replays += 1
             self.cycle_serial += 1
-            cap.mark(-1)
-            anchored = event()
-            anchored.record()
+            if self.layout.inline_cycle_anchor:
+                # Keep both hardware markers per stage. The final graph
+                # marker can also anchor the host trace. The end event is
+                # still the stream dependency for the entire download.
+                anchored = done
+            else:
+                cap.mark(-1)
+                anchored = event()
+                anchored.record()
         # The download stream waits on this event. Its own fence protects the
         # CPU read, input lifetimes, ticks and graph storage until retirement.
         if not self.layout.async_cycle:
@@ -659,6 +665,7 @@ class SegmentWorker(NPUWorker):
             safe = event()
             safe.record()
         host_stamps = dict(graph_slot=slot, graph_input_groups=cap.input_groups,
+                           inline_cycle_anchor=self.layout.inline_cycle_anchor,
                            rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
                            staged_ns=staged_ns, replay_issued_ns=replay_issued_ns,
                            download_begin_ns=download_begin_ns, download_issued_ns=time.monotonic_ns())
@@ -706,11 +713,15 @@ class SegmentWorker(NPUWorker):
         available_ns = end_ns + round(item.end.elapsed_time(item.safe) * 1e6) if item.safe is not item.end else end_ns
         if item.cycle_timing:
             i, ticks, anchored, serial, boundary, sizes, host_stamps = item.cycle_timing
-            # The 910B system counter runs at 50 MHz. Bracket the outside
-            # reference marker on the same stream; keep its uncertainty.
-            bracket = round(item.end.elapsed_time(anchored) * 1e6)
-            ref_ns = end_ns + bracket // 2
-            ref_tick = int(ticks[-1, 0])
+            # The 910B system counter runs at 50 MHz. All adjacent graph
+            # deltas use unmodified device counters with either reference.
+            if anchored is item.end:
+                ref_tick = int(ticks[-2, 0])
+                ref_ns, bracket = graph_end_anchor(start_ns, end_ns, int(ticks[0, 0]), ref_tick)
+            else:
+                bracket = round(item.end.elapsed_time(anchored) * 1e6)
+                ref_ns = end_ns + bracket // 2
+                ref_tick = int(ticks[-1, 0])
             a, b = int(ticks[2*i, 0]), int(ticks[2*i+1, 0])
             s, e = ref_ns + (a-ref_tick)*20, ref_ns + (b-ref_tick)*20
             if not (0 < a < b <= ref_tick and start_ns-bracket-200000 <= s <= e <= end_ns+bracket+200000):

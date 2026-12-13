@@ -48,8 +48,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     compact_cycle_inputs: bool = False
     edge_prefix_graph: bool = False
     edge_tail_graph: bool = False
+    inline_cycle_anchor: bool = False
 
     def __post_init__(self):
+        if self.inline_cycle_anchor and not self.async_cycle:
+            raise ValueError("inline_cycle_anchor requires asynchronous graph completion")
         if self.compact_cycle_inputs and (not self.frozen_cycle_graph or not self.pack_decode_uploads
                                           or self.cycle_boundary != "masked"):
             raise ValueError("compact_cycle_inputs needs packed decode uploads and masked cycle graphs")
