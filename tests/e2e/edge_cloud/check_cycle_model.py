@@ -10,13 +10,15 @@ from vllm_ascend.edge_cloud.protocol import Action, Layout, Work
 
 
 @torch.inference_mode()
-def probe(w):
+def probe(w, positions=(126, 128, 139)):
     rows = []
     with torch.npu.stream(w.compute), set_current_vllm_config(w.vllm_config):
         gen = torch.Generator().manual_seed(17)
         for first in (3, 0, 2, 1):
             cap = w.cycles[first]
-            for step, pos in enumerate((126, 128, 139)):
+            pages = (max(positions) + 3) // w.layout.block_size + 1
+            assert 4 * pages < w.layout.blocks
+            for step, pos in enumerate(positions):
                 commands, units, pairs = [], [], {}
                 for s in range(first, 4):
                     inherited = len(units)
@@ -25,7 +27,7 @@ def probe(w):
                     units.append(u)
                     pairs[name] = tuple((torch.randn(1, w.width, generator=gen)*0.03).to(
                         w.device, dtype=w.dtype) for _ in range(2))
-                    tables = tuple((2*v.entry+1, 2*v.entry+2) for v in units)
+                    tables = tuple(tuple(range(pages*v.entry+1, pages*(v.entry+1)+1)) for v in units)
                     commands.append((Action(step, s, tuple(units), inherited), tables))
                 def stage():
                     for name, pair in pairs.items():
@@ -39,8 +41,8 @@ def probe(w):
                 def reset_kv():
                     # Same history before every path, with nonzero, page-distinct values.
                     for cache in caches:
-                        for page in range(9):
-                            cache[:, page].fill_((page - 4) / 128)
+                        for page in range(4 * pages + 1):
+                            cache[:, page].fill_((page % 9 - 4) / 128)
                     torch.npu.synchronize(w.device)
 
                 def snapshot(pair):
@@ -93,15 +95,23 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("model")
     p.add_argument("--tp", type=int, default=4)
+    p.add_argument("--dtype", choices=["float16", "bfloat16"], default="float16")
+    p.add_argument("--production-shapes", action="store_true")
     args = p.parse_args()
     cfg = Layout((2,4,6,8), (8,16,32,64), (2,3,4,5), max_model_len=256, blocks=16,
                  frozen_cycle_graph=True)
+    positions = (126, 128, 139)
+    if args.production_shapes:
+        cfg = Layout((2, 4, 6, 8), (512, 1024, 1536, 2048), (16, 32, 48, 64),
+                     decode_tokens=(16, 32, 48, 64), max_model_len=2048, blocks=65,
+                     frozen_cycle_graph=True)
+        positions = (1022, 1024, 2043)
     # Control reduction order when comparing intermediate FP16 tensors across TP ranks.
     os.environ['HCCL_DETERMINISTIC'] = 'strict'
     os.environ['LCCL_DETERMINISTIC'] = '1'
-    engine = SegmentExecutor(args.model, cfg, None, args.tp, dtype="float16")
+    engine = SegmentExecutor(args.model, cfg, None, args.tp, dtype=args.dtype)
     try:
-        result = engine.engine.collective_rpc(probe)
+        result = engine.engine.collective_rpc(probe, args=(positions,))
         print("CYCLE_NUMERICS", json.dumps(result), flush=True)
         for rank in result:
             assert len(rank) == 12

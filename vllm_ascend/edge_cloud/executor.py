@@ -23,7 +23,7 @@ class SegmentExecutor:
         if current_platform.device_type != "npu" or not vllm_version_is("0.23.0"):
             raise ValueError("use vLLM 0.23.0 with the vLLM-Ascend plugin")
         if get_ascend_device_type() not in (AscendDeviceType.A2, AscendDeviceType.A3) or layout.block_size != 128:
-            raise ValueError("the dense paged FIA partition uses A2/A3 and 128-token blocks")
+            raise ValueError("the paged FIA partition uses A2/A3 and 128-token blocks")
         args = EngineArgs(
             model=model, revision=revision, dtype=dtype, tensor_parallel_size=tp,
             max_model_len=layout.max_model_len, block_size=layout.block_size,

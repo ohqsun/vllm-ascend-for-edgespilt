@@ -83,6 +83,11 @@ class SegmentWorker(NPUWorker):
             # when weight prefetching is disabled.
             set_weight_prefetch_method(get_ascend_config().weight_prefetch_config)
             set_potential_max_tokens(self.vllm_config)
+            if self.model_config.hf_text_config.model_type == "qwen3_moe":
+                from vllm_ascend.ascend_forward_context import set_mc2_mask, set_mc2_tokens_capacity
+
+                set_mc2_tokens_capacity(self.vllm_config, layout.sequences[-1], 1)
+                set_mc2_mask(self.vllm_config, self.device)
             self.model = load_partition(self.vllm_config, layout, self.stages, self.device)
             hf = self.model.config
             tp = self.parallel_config.tensor_parallel_size
@@ -94,6 +99,10 @@ class SegmentWorker(NPUWorker):
             # projections. Weights, native attention workspaces, graphs and the
             # physical KV pool are reflected separately in available device memory.
             intermediate = (hf.intermediate_size + tp - 1) // tp
+            if hf.model_type == "qwen3_moe":
+                # Reserve room for routed rows, including dispatch and combine.
+                routed = hf.num_experts_per_tok * (2 * self.width + 3 * hf.moe_intermediate_size)
+                intermediate = max(intermediate, (routed + 2) // 3)
             self.workspace_reserve = (
                 layout.inflight * (2 * rows * row_bytes + rows * 32
                                    + layout.sequences[-1] * table_width * 4)

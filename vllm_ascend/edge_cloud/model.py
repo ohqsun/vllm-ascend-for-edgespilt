@@ -16,6 +16,7 @@ from vllm.model_executor.model_loader import get_model_loader
 from vllm.model_executor.model_loader.utils import process_weights_after_loading
 from vllm.model_executor.models.qwen2 import Qwen2Model
 from vllm.model_executor.models.qwen3 import Qwen3DecoderLayer, Qwen3ForCausalLM
+from vllm.model_executor.models.qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeModel
 from vllm.model_executor.models.utils import PPMissingLayer
 from vllm.utils.torch_utils import set_default_torch_dtype
 
@@ -40,15 +41,47 @@ class OwnedBackbone(nn.Module):
                                                      prefix="model.embed_tokens")
                              if edge else PPMissingLayer())
         self.layers = nn.ModuleList([
-            Qwen3DecoderLayer(hf, cfg.cache_config, prefix=f"model.layers.{i}")
+            self.make_layer(cfg, f"model.layers.{i}")
             if i in owned else PPMissingLayer() for i in range(hf.num_hidden_layers)
         ])
         self.norm = RMSNorm(hf.hidden_size, eps=hf.rms_norm_eps) if edge else PPMissingLayer()
 
     load_weights = Qwen2Model.load_weights
 
+    @staticmethod
+    def make_layer(cfg, prefix):
+        return Qwen3DecoderLayer(cfg.model_config.hf_text_config, cfg.cache_config, prefix=prefix)
+
     def embed_input_ids(self, input_ids):
         return self.embed_tokens(input_ids)
+
+
+class OwnedMoeBackbone(OwnedBackbone):
+    """Keep native routed experts, including their TP shard and weight loaders."""
+
+    def __init__(self, cfg, owned, edge):
+        super().__init__(cfg, owned, edge)
+        self.config = cfg.model_config.hf_text_config
+        self.quant_config = cfg.quant_config
+        self.num_redundant_experts = cfg.parallel_config.eplb_config.num_redundant_experts
+
+    @staticmethod
+    def make_layer(cfg, prefix):
+        return Qwen3MoeDecoderLayer(vllm_config=cfg, prefix=prefix)
+
+    get_expert_mapping = Qwen3MoeModel.get_expert_mapping
+    load_weights = Qwen3MoeModel.load_weights
+
+
+def backbone_type(model_type: str, quantization: str | None, layout: Layout):
+    if quantization is None:
+        if model_type == "qwen3":
+            return OwnedBackbone
+        if model_type == "qwen3_moe":
+            if layout.decode_workspace == "direct" or layout.cycle_boundary != "masked":
+                raise ValueError("Qwen3 MoE requires standard layer outputs and masked cycle boundaries")
+            return OwnedMoeBackbone
+    raise ValueError("edge-cloud requires an unquantized Qwen3 or Qwen3 MoE checkpoint")
 
 
 class PartitionedQwen3(Qwen3ForCausalLM):
@@ -57,14 +90,13 @@ class PartitionedQwen3(Qwen3ForCausalLM):
     def __init__(self, config: VllmConfig, layout: Layout, stages: tuple[int, ...]):
         nn.Module.__init__(self)
         self.config = hf = config.model_config.hf_text_config
-        if hf.model_type != "qwen3" or config.model_config.quantization is not None:
-            raise ValueError("edge-cloud requires a dense, unquantized Qwen3 checkpoint")
+        backbone = backbone_type(hf.model_type, config.model_config.quantization, layout)
         self.vllm_config = config
         self.quant_config = config.quant_config
         self.ranges = {s: layout.layers(s, hf.num_hidden_layers) for s in stages}
         edge = -1 in stages
         owned = frozenset(i for lo, hi in self.ranges.values() for i in range(lo, hi))
-        self.model = OwnedBackbone(config, owned, edge)
+        self.model = backbone(config, owned, edge)
         self.lm_head: nn.Module
         if edge:
             self.lm_head = self.model.embed_tokens if hf.tie_word_embeddings else (
