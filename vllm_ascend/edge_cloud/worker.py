@@ -285,6 +285,30 @@ class SegmentWorker(NPUWorker):
                 torch_npu.__version__, torch.version.cann if hasattr(torch.version, "cann") else None,
                 str(torch.__version__))
 
+    def warm_cloud_mixed(self):
+        """Exercise both eager paths before admission, with only scratch KV page zero.
+
+        A client warmup does not guarantee a decode row will meet a prefill
+        chunk in the same frozen cycle. In that case the first live mixed
+        cycle can pay the one-time initialization cost of both dispatches.
+        """
+        cfg = self.layout
+        if (not cfg.warm_cloud_mixed or self.cycle_serial or self.inputs or self.running or self.carry
+                or self.forward_task is not None):
+            raise RuntimeError("mixed warmup is only valid on a fresh cloud executor")
+        size = min(cfg.tokens[1], cfg.max_model_len, cfg.block_size, cfg.entry_upload_limits[1] + 1)
+        # The single decode row writes the last slot. The second member
+        # writes the preceding slots, all on the reserved scratch page.
+        decode = Work("warm-decode", 1, 0, size - 1, 1, "decode", True)
+        prompt = Work("warm-prompt", 0, 1, 0, size - 1, "prefill", True)
+        reports = []
+        for action in (Action(0, 0, (decode,), 0), Action(0, 1, (decode, prompt), 1)):
+            report = self.profile_action(action, ((0,),) * len(action.members), force_eager=True)
+            reports.append(dict(stage=action.stage, rows=action.rows, npu_ms=report["npu_ms"]))
+        if self.inputs or self.running or self.carry or self.cycle_serial:
+            raise RuntimeError("mixed warmup left live work")
+        return reports
+
     @torch.inference_mode()
     def profile_action(self, action, tables, force_eager=False):
         """Seed representative device inputs on an isolated calibration executor."""

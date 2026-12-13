@@ -70,6 +70,29 @@ def test_eager_submission_does_not_block_older_retirement():
     assert rank.forward_cycle is None and rank.forward_task is None
 
 
+def test_cloud_warmup_uses_only_non_overlapping_scratch_rows_before_admission():
+    from vllm_ascend.edge_cloud.pages import BatchRows
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    layout = controller(warm_cloud_mixed=True)[0].layout
+    rank = SimpleNamespace(layout=layout, cycle_serial=0, inputs={}, running={}, carry={}, forward_task=None,
+                           profile_action=Mock(return_value=dict(npu_ms=1.0)))
+    reports = SegmentWorker.warm_cloud_mixed(rank)
+    assert [r["rows"] for r in reports] == [1, 8]
+    assert rank.profile_action.call_count == 2
+    for i, call in enumerate(rank.profile_action.call_args_list):
+        action, tables = call.args
+        assert call.kwargs["force_eager"] and action.stage == i
+        assert action.inherited == i and all(t == (0,) for t in tables)
+        rows = BatchRows.pack(action.members, tables, layout.block_size, layout.pages_per_full_context)
+        assert len(set(rows.slots)) == action.rows and max(rows.slots) < layout.block_size
+    rank.cycle_serial = 1
+    with pytest.raises(RuntimeError, match="fresh cloud"):
+        SegmentWorker.warm_cloud_mixed(rank)
+    with pytest.raises(ValueError, match="warm_cloud_mixed"):
+        controller(warm_cloud_mixed=True, upload_tokens=(1, 1, 1, 1))
+
+
 def test_failure_on_forward_thread_surfaces_before_another_cycle():
     from vllm_ascend.edge_cloud.worker import SegmentWorker
 

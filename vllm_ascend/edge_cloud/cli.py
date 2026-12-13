@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import time
 
 
 def build_parser():
@@ -112,6 +113,10 @@ def main(argv=None):
                         "edge_tail_batch": args.edge_tail_batch}))
             if args.role == "cloud":
                 from vllm_ascend.edge_cloud.cloud import Cloud
+                if layout.warm_cloud_mixed:
+                    started = time.monotonic_ns()
+                    reports = engine.rpc("warm_cloud_mixed")
+                    observe("cloud_mixed_warmup", reports=reports, start_ns=started, end_ns=time.monotonic_ns())
                 estimate = Costs.load(args.cost_profile, engine, key) if args.cost_profile else None
                 cloud = Cloud(engine, key, estimate, observe, args.lease_seconds, args.ingress_batch)
                 with serving_heap(layout.freeze_controller_gc, observe):

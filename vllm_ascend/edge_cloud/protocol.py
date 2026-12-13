@@ -50,6 +50,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     edge_tail_graph: bool = False
     inline_cycle_anchor: bool = False
     warm_edge_batches: bool = False
+    warm_cloud_mixed: bool = False
     cycle_notify: bool = False
     cooperative_cycle_notify: bool = False
     trace_controller_pauses: bool = False
@@ -156,6 +157,10 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("invalid deep-entry reservation")
         if self.blocks < 2 or min(self.block_size, self.inflight, self.max_model_len) < 1:
             raise ValueError("invalid KV or in-flight capacity")
+        if self.warm_cloud_mixed and (not self.frozen_cycle_graph or len(self.cuts) < 2
+                                      or self.sequences[1] < 2 or self.entry_upload_limits[1] < 2
+                                      or min(self.tokens[1], self.block_size, self.max_model_len) < 3):
+            raise ValueError("warm_cloud_mixed needs a frozen chain and two rows at its second stage")
         if any(x is not None and not 0 < x < float("inf")
                for x in (self.gamma_a_ms, self.gamma_b_ms)):
             raise ValueError("duration budgets must be positive finite milliseconds")
