@@ -150,6 +150,7 @@ class SegmentWorker(NPUWorker):
                                   for _ in range(layout.inflight + 1)]
         self.inputs = {}
         self.preplaced = None
+        self.prepared_single = None
         self.input_groups = {}
         self.upload_traces = {}
         self.carry = {}
@@ -450,6 +451,39 @@ class SegmentWorker(NPUWorker):
         self.inputs[unit.request] = private, safe
         return False
 
+    @torch.inference_mode()
+    def _prepare_single_metadata(self, commands):
+        """Compute a hint for the *other*, idle capture. No admission or KV write."""
+        self.prepared_single = None
+        unit, = commands[-1][0].members
+        if unit.end >= self.layout.max_model_len or unit.end % self.layout.block_size == 0:
+            return False
+        successor = Work(unit.request, unit.step + 1, unit.entry, unit.end, 1, "decode", True)
+        target = (self.next_cycles if self.cycle_serial % 2 else self.cycles)[unit.entry]
+        tables = tuple(t for _, t in commands)
+        with torch.npu.stream(self.prepare_stream):
+            for index, mapping in enumerate(tables):
+                target.metadata.fill(index, self._rows((successor,), mapping))
+            target.metadata.upload()
+            done = event()
+            done.record()
+        # This wait overlaps the current single-session graph on the compute
+        # stream. Even a cancelled or replaced plan can safely refill the
+        # pinned buffers on the very next call.
+        done.synchronize()
+        self.prepared_single = (target, successor, tables)
+        return True
+
+    def _take_single_metadata(self, cap, commands):
+        prepared, self.prepared_single = self.prepared_single, None
+        if prepared is None:
+            return False
+        reserved, expected, tables = prepared
+        return (cap is reserved and len(commands) == len(tables)
+                and all(action.stage == expected.entry + i and action.members == (expected,)
+                        and action.inherited == int(i > 0) and mapping == tables[i]
+                        for i, (action, mapping) in enumerate(commands)))
+
     def put_decode_ready(self, items):
         """Return the completion stamp in the existing upload response.
 
@@ -548,6 +582,9 @@ class SegmentWorker(NPUWorker):
         return reports
 
     def drop_input(self, request):
+        prepared = self.prepared_single
+        if prepared is not None and prepared[1].request == request:
+            self.prepared_single = None
         # A cancelled transfer may still own device buffers on its upload stream.
         if self.preplaced is not None and self.preplaced[0].request == request:
             self.preplaced = None
@@ -804,13 +841,20 @@ class SegmentWorker(NPUWorker):
         if not self.layout.async_cycle:
             self.upload.synchronize()
         preplaced = self.layout.single_graph_upload and self._resolve_preplaced(cap, commands)
+        metadata_hit = (self.layout.single_metadata_lookahead and self._take_single_metadata(cap, commands)
+                        and preplaced)
         upload_fence_ns = time.monotonic_ns()
         stream = self.prepare_stream if self.layout.cycle_lookahead else self.compute
         with torch.npu.stream(stream):
             before, staged, done = event(), event(), event()
             before.record()
-            refs = (cap.stage(self, commands, stream, preplaced=True) if preplaced
-                    else cap.stage(self, commands, stream))
+            if metadata_hit:
+                cap.input_groups = 0
+                cap.output_rows = None
+                refs = ()
+            else:
+                refs = (cap.stage(self, commands, stream, preplaced=True) if preplaced
+                        else cap.stage(self, commands, stream))
             staged.record()
             staged_ns = time.monotonic_ns()
         with torch.npu.stream(self.compute):
@@ -851,6 +895,7 @@ class SegmentWorker(NPUWorker):
             self.cycle_notifier.notify(commands[-1][0].cycle, safe)
         host_stamps = dict(graph_slot=slot, graph_input_groups=cap.input_groups,
                            single_graph_upload=preplaced,
+                           single_metadata_hit=metadata_hit,
                            inline_cycle_anchor=self.layout.inline_cycle_anchor,
                            rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
                            staged_ns=staged_ns, replay_issued_ns=replay_issued_ns,
@@ -874,7 +919,13 @@ class SegmentWorker(NPUWorker):
         if not self.layout.single_session_result or self.running or len(commands[-1][0].members) != 1:
             raise RuntimeError("single_session_result needs an idle worker and one decode member")
         self.launch_cycle(commands, notify=False)
+        if self.layout.single_metadata_lookahead:
+            started = time.monotonic_ns()
+            predicted = self._prepare_single_metadata(commands)
+            elapsed = time.monotonic_ns() - started
         result = self.retire_cycle([(a.cycle, a.stage) for a, _ in commands])
+        if self.layout.single_metadata_lookahead:
+            result[0].update(single_metadata_prepared=predicted, single_metadata_ns=elapsed)
         if self.cycle_notifier is not None:
             self.cycle_notifier.signal(commands[-1][0].cycle)
         return result

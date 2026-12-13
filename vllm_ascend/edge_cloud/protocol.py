@@ -62,10 +62,13 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     decode_upload_receipt: bool = False
     single_session_result: bool = False
     single_graph_upload: bool = False
+    single_metadata_lookahead: bool = False
     edge_linked_decode: bool = False
     edge_submit_successor: bool = False
 
     def __post_init__(self):
+        if self.single_metadata_lookahead and not (self.single_graph_upload and self.single_session_result):
+            raise ValueError("single_metadata_lookahead requires a direct upload and single-session result")
         if self.single_graph_upload and not (self.decode_upload_receipt and self.compact_cycle_inputs
                                              and self.cycle_lookahead and not self.trace_upload):
             raise ValueError("single_graph_upload requires receipts, compact lookahead and untraced uploads")

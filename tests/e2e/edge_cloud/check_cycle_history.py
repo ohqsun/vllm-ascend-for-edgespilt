@@ -274,13 +274,24 @@ def check_single_upload_on_rank(w, position):
             slot = (cycle - 1) % 2
             commands = [(Action(cycle, stage, (unit,), int(stage > first)), (table,))
                         for stage in range(first, w.layout.b + 1)]
+            if w.layout.single_metadata_lookahead:
+                previous = Work(unit.request, unit.step - 1, first, position - 1, 1, "decode", True)
+                # Only construct metadata. KV and the actual query stay at
+                # the final position from the independent real-history check.
+                hint = [(Action(cycle - 1, a.stage, (previous,), a.inherited), t) for a, t in commands]
+                assert w._prepare_single_metadata(hint)
             if preplace:
                 w.put_single_graph_input(unit, frames)
             else:
                 w.put_decode_ready(((unit, frames),))
             selected = (w.next_cycles if slot else w.cycles)[first]
-            w.launch_cycle(commands)
-            parts = w.retire_cycle([(cycle, action.stage) for action, _ in commands])
+            if w.layout.single_metadata_lookahead:
+                parts = w.single_cycle_result(commands)
+                assert parts[0]["single_metadata_hit"] is preplace
+                assert parts[0]["single_metadata_prepared"]
+            else:
+                w.launch_cycle(commands)
+                parts = w.retire_cycle([(cycle, action.stage) for action, _ in commands])
             assert parts[0]["single_graph_upload"] is preplace
             assert parts[0]["graph_input_groups"] == int(not preplace)
             assert parts[0]["graph_slot"] == slot
@@ -292,6 +303,7 @@ def check_single_upload_on_rank(w, position):
                 expected = value, reply
             exact = all(torch.equal(a, b) for a, b in zip(value, expected[0], strict=True))
             reports.append(dict(first=first, slot=slot, direct=preplace, input_identical=exact_input,
+                                metadata_hit=parts[0].get("single_metadata_hit", False),
                                 output_identical=exact, wire_identical=reply == expected[1]))
     return reports
 
@@ -307,9 +319,12 @@ def main():
     parser.add_argument("--pair-report", type=Path)
     parser.add_argument("--probe-report", type=Path, help="Also inspect a repeated trace prompt near a divergence")
     parser.add_argument("--single-upload-report", type=Path, help="Check the single-row direct H2D on both slots")
+    parser.add_argument("--prepare-successor", action="store_true", help="Test checked next-position metadata")
     parser.add_argument("--probe-suffix", default="-task14")
     parser.add_argument("--probe-token", type=int, default=184, help="One-based output token in the trace")
     args = parser.parse_args()
+    if args.prepare_successor and not args.single_upload_report:
+        parser.error("--prepare-successor needs --single-upload-report")
     prompts = [json.loads(line) for line in args.trace.read_text().splitlines()][:4]
     answer = {q["request"]: q["tokens"] for q in json.loads(args.result.read_text())["requests"]}
     assert [q["cut"] for q in prompts] == [2, 4, 6, 8]
@@ -320,7 +335,9 @@ def main():
                     frozen_cycle_graph=True, retire_cycle_together=True, overlap_uploads=True,
                     pack_decode_uploads=True, async_cycle=True, cycle_lookahead=True, compact_cycle_inputs=True,
                     decode_upload_receipt=bool(args.single_upload_report),
-                    single_graph_upload=bool(args.single_upload_report))
+                    single_graph_upload=bool(args.single_upload_report),
+                    cycle_notify=args.prepare_successor, single_session_result=args.prepare_successor,
+                    single_metadata_lookahead=args.prepare_successor)
     default_args = executor.EngineArgs
 
     def reference(**kwargs):

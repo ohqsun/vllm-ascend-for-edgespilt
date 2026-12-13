@@ -190,17 +190,45 @@ def test_direct_graph_upload_requires_complete_slot_and_releases_on_cancel():
         controller(single_graph_upload=True)
     unit = Work("x", 1, 3, 333, 1, "decode", True)
     graph = object()
-    rank = SimpleNamespace(preplaced=(unit, graph), inputs={"x": ((), object())},
+    rank = SimpleNamespace(preplaced=(unit, graph), prepared_single=(graph, unit, ()), inputs={"x": ((), object())},
                            input_groups={}, generators={}, upload_traces={})
     SegmentWorker.drop_input(rank, "y")
     assert rank.preplaced == (unit, graph)
     SegmentWorker.drop_input(rank, "x")
-    assert rank.preplaced is None and not rank.inputs
+    assert rank.preplaced is None and not rank.inputs and rank.prepared_single is None
     rank.preplaced = (unit, graph)
     rank.inputs["x"] = (), object()
     only = [(SimpleNamespace(members=(unit,)), ())]
     assert SegmentWorker._resolve_preplaced(rank, graph, only)
     assert rank.preplaced is None and not rank.inputs
+
+
+def test_single_metadata_reuse_requires_the_exact_step_slot_and_all_page_tables():
+    from vllm_ascend.edge_cloud.protocol import Action
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    with pytest.raises(ValueError, match="single_metadata_lookahead"):
+        controller(single_metadata_lookahead=True)
+    u = Work("x", 1, 2, 33, 1, "decode", True)
+    cap = object()
+    tables = (((10,),), ((12,),))
+    commands = [(Action(4, 2 + i, (u,), i), t) for i, t in enumerate(tables)]
+    rank = SimpleNamespace(prepared_single=None, layout=SimpleNamespace(block_size=128, max_model_len=256))
+    for bank, actual in [(object(), commands), (cap, commands[:1]),
+                         (cap, [commands[0], (commands[1][0], ((15,),))]),
+                         (cap, [(Action(4, 2, (Work("x", 2, 2, 34, 1, "decode", True),), 0), tables[0]),
+                                commands[1]])]:
+        rank.prepared_single = cap, u, tables
+        assert not SegmentWorker._take_single_metadata(rank, bank, actual)
+        assert rank.prepared_single is None
+    rank.prepared_single = cap, u, tables
+    assert SegmentWorker._take_single_metadata(rank, cap, commands)
+    assert not SegmentWorker._take_single_metadata(rank, cap, commands)
+    for position in (127, 255):
+        rank.prepared_single = cap, u, tables
+        at_end = Work("x", 40, 3, position, 1, "decode", True)
+        assert not SegmentWorker._prepare_single_metadata(rank, [(Action(4, 3, (at_end,), 0), tables[0])])
+        assert rank.prepared_single is None
 
 
 def test_upload_receipt_preserves_maximum_timestamp_and_removes_query():
