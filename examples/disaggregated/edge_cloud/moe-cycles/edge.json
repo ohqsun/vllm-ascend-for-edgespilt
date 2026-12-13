@@ -1,0 +1,39 @@
+{
+  "cuts": [
+    2,
+    4,
+    6,
+    8
+  ],
+  "tokens": [
+    512,
+    1024,
+    1536,
+    2048
+  ],
+  "sequences": [
+    16,
+    32,
+    48,
+    64
+  ],
+  "reserve_tokens": 4,
+  "blocks": 257,
+  "block_size": 128,
+  "max_model_len": 2048,
+  "inflight": 2,
+  "upload_tokens": [
+    256,
+    256,
+    256,
+    256
+  ],
+  "decode_tokens": [
+    16,
+    32,
+    48,
+    64
+  ],
+  "edge_prefix_graph": true,
+  "edge_tail_graph": true
+}

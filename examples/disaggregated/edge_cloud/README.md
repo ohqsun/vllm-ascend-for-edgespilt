@@ -518,6 +518,8 @@ python -m examples.disaggregated.edge_cloud.trace_viewer.build_prefill \
 
 ### 整轮规划与单次 ACL Graph 回放
 
+未量化 Qwen3 MoE 的四端四云示例、双缓冲回放、可选端侧图与逐轮计时见[跨轮并行实验](moe-cycles/README.md)。原有布局中未设置的新开关均保持关闭。
+
 在云布局启用 `frozen_cycle_graph: true`，将 `early_a2` 设为 `false` 并将 `graph_shapes` 设为 `[]`。调度器在提交首段前锁定各入口 FCFS 成员、KV 页表和段行号。之后就绪的成员留到下一轮。纯 decode 按起始入口选择一个已捕获的后缀图，每个 TP rank 回放一次。含 prefill 的轮次沿用相同的冻结计划，逐段 eager 执行。
 
 图使用定宽缓冲区。新增成员预先写入保留行，段末在图内将有效的上游结果拷贝进下段前缀。每行的当前位置控制可见 KV，填充行使用保留的第零页。当前单页需容纳最大 decode 批宽。带耗时预算的布局需要另行标定整轮图。
