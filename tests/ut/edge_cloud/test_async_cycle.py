@@ -17,7 +17,7 @@ def controller(**options):
     model = SimpleNamespace(hf_text_config=SimpleNamespace(hidden_size=1),
                             dtype=SimpleNamespace(itemsize=2))
     engine = SimpleNamespace(layout=layout, config=SimpleNamespace(model_config=model),
-                             rpc=Mock(return_value=[4096] * 4))
+                             rpc=Mock(return_value=[4096] * 4), submit=Mock())
     return Cloud(engine, "weights", observe=Mock()), Mock()
 
 
@@ -115,8 +115,9 @@ def test_two_graphs_use_distinct_requests_and_a_bounded_fifo():
     assert [c.args[0][0] for c in sock.send_multipart.call_args_list] == [b"one", b"two", b"three"]
 
 
-def test_mixed_plan_waits_for_the_graph_to_drain():
-    cloud, sock = controller(cycle_lookahead=True)
+@pytest.mark.parametrize("pack", [True, False])
+def test_mixed_plan_waits_for_the_graph_to_drain(pack):
+    cloud, sock = controller(cycle_lookahead=True, pack_decode_uploads=pack)
     admit(cloud, sock, "one", 3)
     cloud.dispatch()
     admit(cloud, sock, "two", 2, phase="prefill")
@@ -129,7 +130,8 @@ def test_mixed_plan_waits_for_the_graph_to_drain():
     cloud.engine.rpc.return_value = [completion(keys, i) for i in range(4)]
     cloud.retire(sock)
     cloud.dispatch()
-    assert cloud.engine.rpc.call_args.args[0] == "launch"
+    launch = cloud.engine.rpc if pack else cloud.engine.submit
+    assert launch.call_args.args[0] == "launch"
     assert not cloud.graph_cycles and cloud.frozen
 
 
