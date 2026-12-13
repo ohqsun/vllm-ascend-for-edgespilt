@@ -229,6 +229,11 @@ def test_histories_on_rank(worker, sequences, positions):
                                         ("replay", actual_logits), ("other", other_logits),
                                         ("repeat", repeat_logits)):
                         row[key] = logits.argmax(-1).tolist()
+                        top, ids = logits.topk(2, dim=-1)
+                        row[key + "_top2"] = [
+                            dict(ids=index, scores=scores, margin=scores[0] - scores[1])
+                            for index, scores in zip(ids.tolist(), top.tolist(), strict=True)
+                        ]
                     row["vs_dynamic_logits"] = compare((actual_logits,), (dynamic_logits,))
                     row["vs_padded_logits"] = compare((actual_logits,), (padded_logits,))
                     row["teacher_next"] = [sequences[u.entry][pos + 1] for u in members]
@@ -245,6 +250,9 @@ def main():
     parser.add_argument("--tp", type=int, default=4)
     parser.add_argument("--kernel-report", type=Path)
     parser.add_argument("--pair-report", type=Path)
+    parser.add_argument("--probe-report", type=Path, help="Also inspect a repeated trace prompt near a divergence")
+    parser.add_argument("--probe-suffix", default="-task14")
+    parser.add_argument("--probe-token", type=int, default=184, help="One-based output token in the trace")
     args = parser.parse_args()
     prompts = [json.loads(line) for line in args.trace.read_text().splitlines()][:4]
     answer = {q["request"]: q["tokens"] for q in json.loads(args.result.read_text())["requests"]}
@@ -280,6 +288,27 @@ def main():
             assert row["replay"] == row["padded"] == row["other"] == row["repeat"]
             assert row["replay"] == row["dynamic"]
         print("All dynamic/padded/slot/repeat greedy decisions matched.", flush=True)
+        if args.probe_report:
+            chosen = sorted((q for q in map(json.loads, args.trace.read_text().splitlines())
+                             if q["request"].endswith(args.probe_suffix)), key=lambda q: q["cut"])
+            assert [q["cut"] for q in chosen] == [2, 4, 6, 8]
+            assert len({tuple(q["prompt_ids"]) for q in chosen}) == 1
+            assert 3 <= args.probe_token < min(len(answer[q["request"]]) for q in chosen)
+            seq = [q["prompt_ids"] + answer[q["request"]] for q in chosen]
+            pos = len(chosen[0]["prompt_ids"]) + args.probe_token - 2
+            assert len({tuple(s[:pos + 1]) for s in seq}) == 1
+            # All paths use identical teacher tokens through the probed
+            # position. The following step resumes each trace's own history.
+            probe = engine.engine.collective_rpc(test_histories_on_rank, args=(seq, (pos-1, pos, pos+1)))
+            args.probe_report.write_text(json.dumps(dict(position=pos, token=args.probe_token,
+                requests=[q["request"] for q in chosen], ranks=probe), indent=2))
+            for rank in probe:
+                assert len(rank) == 12
+                for row in rank:
+                    assert row["vs_padded"] == row["vs_second_slot"] == row["vs_repeat"] == 0
+            for row in probe[0]:
+                assert row["replay"] == row["padded"] == row["other"] == row["repeat"]
+            print("Additional shape sensitivity test completed. Inspect top-two logits in the report.", flush=True)
     finally:
         engine.close()
 
