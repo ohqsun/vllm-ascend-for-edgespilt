@@ -174,11 +174,15 @@ class SegmentWorker(NPUWorker):
         self.next_descriptor = None
         self.forward_pool = None
         self.launch_wakeup = None
+        self.cycle_notifier = None
         if layout.concurrent_ingress and extra["entries"] is None:
             self.forward_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cloud-forward",
                                                    initializer=torch.npu.set_device, initargs=(self.device,))
 
     def shutdown(self):
+        notifier = getattr(self, "cycle_notifier", None)
+        if notifier is not None:
+            notifier.close()
         pool = getattr(self, "forward_pool", None)
         if pool is not None:
             pool.shutdown(wait=True)
@@ -186,6 +190,14 @@ class SegmentWorker(NPUWorker):
         if wake is not None:
             wake.close()
         super().shutdown()
+
+    def set_cycle_wakeup(self, address):
+        if self.rank != 0:
+            return None
+        from .cycle_progress import FenceNotifier
+
+        self.cycle_notifier = FenceNotifier(address, torch.npu.set_device, self.device)
+        return self.cycle_notifier.sock.getsockname()
 
     def set_launch_wakeup(self, address):
         self.launch_wakeup = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -664,6 +676,8 @@ class SegmentWorker(NPUWorker):
                 host = self._to_host(tuple(t[:n] for t in cap.output))
             safe = event()
             safe.record()
+        if self.cycle_notifier is not None:
+            self.cycle_notifier.notify(commands[-1][0].cycle, safe)
         host_stamps = dict(graph_slot=slot, graph_input_groups=cap.input_groups,
                            inline_cycle_anchor=self.layout.inline_cycle_anchor,
                            rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
@@ -693,6 +707,8 @@ class SegmentWorker(NPUWorker):
 
     def poll_cycle(self, keys):
         """Release a rank's completed graph once, even when ranks finish out of step."""
+        if self.cycle_notifier is not None:
+            self.cycle_notifier.check()
         final = keys[-1]
         if final not in self.running or not self._ready(final):
             return None
@@ -734,6 +750,7 @@ class SegmentWorker(NPUWorker):
                            replay_end_ns=end_ns, marker_error_ns=bracket//2)
             if i == 0:
                 metrics.update(host_stamps)
+                metrics["worker_cpu_ns"] = time.process_time_ns()
                 metrics.update(stage_device_start_ns=self.clock(item.graph_copies[0][0]),
                                stage_device_end_ns=self.clock(item.graph_copies[0][1]))
             start_ns, end_ns, duration = s, e, (e-s)/1e6

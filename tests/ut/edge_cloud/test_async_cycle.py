@@ -56,6 +56,17 @@ def test_partial_group_does_not_advance_or_publish_tokens():
     assert len(reports) == 4 and reports[-1]["e_ns"] == 33
 
 
+def test_notification_waiter_must_not_sleep_on_a_runnable_second_slot():
+    cloud, sock = controller(cycle_lookahead=True, cycle_notify=True)
+    admit(cloud, sock, "one")
+    cloud.dispatch()
+    assert not cloud.can_plan_ahead()
+    admit(cloud, sock, "two")
+    assert cloud.can_plan_ahead()
+    cloud.dispatch()
+    assert len(cloud.graph_cycles) == 2 and not cloud.can_plan_ahead()
+
+
 def test_partial_group_cancellation_retains_kv_until_final_fence():
     cloud, sock = controller()
     admit(cloud, sock, "one", 3)

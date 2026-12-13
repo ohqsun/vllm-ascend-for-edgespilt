@@ -50,8 +50,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     edge_tail_graph: bool = False
     inline_cycle_anchor: bool = False
     warm_edge_batches: bool = False
+    cycle_notify: bool = False
 
     def __post_init__(self):
+        if self.cycle_notify and not self.async_cycle:
+            raise ValueError("cycle_notify requires asynchronous graph completion")
         if self.inline_cycle_anchor and not self.async_cycle:
             raise ValueError("inline_cycle_anchor requires asynchronous graph completion")
         if self.compact_cycle_inputs and (not self.frozen_cycle_graph or not self.pack_decode_uploads

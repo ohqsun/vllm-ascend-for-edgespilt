@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A loopback wakeup for asynchronous TP graph completion.
+
+The socket carries only an integer hint. Every completion and result still
+comes from the ordered worker RPC and its download fence on each rank.
+"""
+
+import socket
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import zmq
+
+
+class FenceNotifier:
+    """Wait for rank zero's D2H event without tying up the MP command reader."""
+
+    def __init__(self, address, initializer, device):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.connect(address)
+        self.sock.setblocking(False)
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cycle-fence",
+                                       initializer=initializer, initargs=(device,))
+        self.futures = []
+
+    def notify(self, cycle, event):
+        self.check()
+        self.futures.append(self.pool.submit(self._send, cycle, event))
+
+    def _send(self, cycle, event):
+        event.synchronize()
+        try:
+            self.sock.send(cycle.to_bytes(8, "big"))
+        except (BlockingIOError, ConnectionRefusedError):
+            # A periodic probe also handles a full socket or a lost hint.
+            pass
+
+    def check(self):
+        while self.futures and self.futures[0].done():
+            self.futures.pop(0).result()
+
+    def close(self):
+        try:
+            self.pool.shutdown(wait=True)
+            self.check()
+        finally:
+            self.sock.close()
+
+
+class CycleWaiter:
+    """One socket owner. Incoming packets wake the same poll as the graph."""
+
+    def __init__(self, data_socket, probe_ms=25):
+        self.data = data_socket
+        self.wake = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.wake.bind(("127.0.0.1", 0))
+        self.wake.setblocking(False)
+        self.waiter = zmq.Poller()
+        self.waiter.register(self.data, zmq.POLLIN)
+        self.waiter.register(self.wake.fileno(), zmq.POLLIN)
+        self.peer = None
+        self.probe_ms = probe_ms
+        self.hint = -1
+        self.head = None
+        self.deadline = 0
+        self.polls = self.wait_ns = self.fallbacks = self.notifications = 0
+
+    def close(self):
+        self.wake.close()
+
+    def poll(self, cycles, *, busy, partial):
+        first = cycles[0][0][0]
+        now = time.monotonic_ns()
+        if self.head != first:
+            self.head = first
+            self.deadline = now + self.probe_ms * 1_000_000
+        wait = 0 if busy or partial or self.hint >= first else max(0, (self.deadline - now + 999_999) // 1_000_000)
+        events = dict(self.waiter.poll(wait))
+        stamp = time.monotonic_ns()
+        self.polls += 1
+        self.wait_ns += stamp - now
+        if self.wake.fileno() in events:
+            # At most two slots are live. Bound the work even on stale data.
+            for _ in range(8):
+                try:
+                    raw, peer = self.wake.recvfrom(16)
+                except BlockingIOError:
+                    break
+                if len(raw) != 8 or peer != self.peer:
+                    continue
+                cycle = int.from_bytes(raw, "big")
+                if any(group[0][0] == cycle for group in cycles):
+                    self.hint = max(self.hint, cycle)
+                    self.notifications += 1
+        check = partial or self.hint >= first
+        if not check and stamp >= self.deadline:
+            self.deadline = stamp + self.probe_ms * 1_000_000
+            self.fallbacks += 1
+            check = True
+        return bool(events.get(self.data, 0) & zmq.POLLIN), check
+
+    def counters(self):
+        return dict(cycle_waits=self.polls, cycle_wait_ns=self.wait_ns,
+                    cycle_probes=self.fallbacks, cycle_notifications=self.notifications)

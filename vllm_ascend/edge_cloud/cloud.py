@@ -54,6 +54,8 @@ class Cloud:
         self.frozen = deque()
         self.graph_cycles = deque()
         self.cycle_reports = {}
+        self.waiter = None
+        self.completion_calls = 0
         self.start_receipt = None
         self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
@@ -276,6 +278,10 @@ class Cloud:
         return dict(start_ns=started, end_ns=ended, pending=[(u.request, u.step) for u in pending],
                     offered=[(u.request, u.step) for u in pending if u.request not in self.uploads])
 
+    def can_plan_ahead(self):
+        return bool(self.layout.cycle_lookahead and len(self.graph_cycles) == 1 and self.plan.queued
+                    and all(u.phase == "decode" for q in self.plan.queues for _, _, u in q))
+
     def dispatch(self, *, early_a2=False):
         # Eager execution counts actions. A frozen graph instead owns one
         # complete slot, regardless of whether it starts at A1 or directly at B.
@@ -288,9 +294,7 @@ class Cloud:
                 if self.inflight and not ahead:
                     return
                 check = self.recheck_latest_batch() if self.layout.recheck_before_freeze else None
-                if ahead and (not self.plan.queued or any(
-                    u.phase != "decode" for q in self.plan.queues for _, _, u in q
-                )):
+                if ahead and not self.can_plan_ahead():
                     # Never let a decode bypass a mixed/prefill decision. The
                     # existing eager path owns scratch slots after the drain.
                     return
@@ -378,6 +382,7 @@ class Cloud:
                 # A rank can complete and drop its local references before
                 # its peers. Keep the B bytes private until the whole TP group
                 # has reported. A poll never waits for a device event.
+                self.completion_calls += 1
                 updates = self.engine.rpc("poll_cycle", keys)
                 for rank, report in enumerate(updates):
                     if report is None:
@@ -467,9 +472,14 @@ class Cloud:
         start = min(r["s_ns"] for r in reports)
         end = max(r["e_ns"] for r in reports)
         available = max(r["f_ns"] for r in reports)
+        progress = {}
+        if self.layout.async_cycle and self.graph_cycles and action.stage == self.layout.b:
+            progress = dict(completion_calls=self.completion_calls, controller_cpu_ns=time.process_time_ns())
+            if self.waiter is not None:
+                progress.update(self.waiter.counters())
         self.observe("completed", action=action, ranks=reports, s_ns=start, e_ns=end,
                      f_ns=available, npu_ms=(end - start) / 1e6, omega_ns=time.monotonic_ns(),
-                     layout_bytes=2 * action.rows * self.row_bytes)
+                     layout_bytes=2 * action.rows * self.row_bytes, **progress)
         if action.stage != self.layout.b:
             return
         counts = [u.count for u in action.members]
@@ -510,6 +520,12 @@ class Cloud:
         sock.bind(endpoint)
         wake = None
         try:
+            if self.layout.cycle_notify:
+                from .cycle_progress import CycleWaiter
+
+                self.waiter = CycleWaiter(sock, probe_ms=min(25, max(1, int(1000 * self.lease_seconds))))
+                peers = self.engine.rpc("set_cycle_wakeup", self.waiter.wake.getsockname())
+                self.waiter.peer = tuple(peers[0])
             if self.layout.concurrent_ingress:
                 # A datagram only wakes the owner; actual progress is always
                 # verified through ordered TP RPC. Data packets also wake poll.
@@ -527,7 +543,14 @@ class Cloud:
                 if trace:
                     loop_ns = time.monotonic_ns()
                 late = None
-                if wake is not None and self.awaiting_launch:
+                check_completion = True
+                if self.waiter is not None and self.graph_cycles:
+                    # A pending H2D or a partially collected TP cycle must
+                    # continue to make progress even without socket input.
+                    readable, check_completion = self.waiter.poll(
+                        self.graph_cycles, busy=bool(self.uploads) or self.can_plan_ahead(),
+                        partial=bool(self.cycle_reports))
+                elif wake is not None and self.awaiting_launch:
                     epoch += 1
                     stamp = epoch.to_bytes(8, "little")
                     parked = self.engine.submit("park_host_launch", stamp)
@@ -555,7 +578,7 @@ class Cloud:
                 ready_snapshot = None
                 if self.layout.fuse_upload_progress:
                     ready_snapshot = self.ingress_progress(sock)
-                else:
+                elif check_completion:
                     self.retire(sock)
                 if trace:
                     retired_ns = time.monotonic_ns()
@@ -580,6 +603,8 @@ class Cloud:
                 if late:
                     self.submit_deferred(late)
         finally:
+            if self.waiter is not None:
+                self.waiter.close()
             if wake is not None:
                 wake.close()
             sock.close(linger=0)
