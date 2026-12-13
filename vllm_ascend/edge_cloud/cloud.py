@@ -66,6 +66,7 @@ class Cloud:
         self.shared_input = None
         self.input_position = 0
         self.completion_calls = 0
+        self.poll_trace = None
         self.start_receipt = None
         self.partial_reports = {}
         self.inflight: dict[tuple[int, int], Action] = {}
@@ -500,9 +501,18 @@ class Cloud:
             return
         if self.cycle_groups:
             keys = self.cycle_groups[0]
+            if self.layout.trace_cycle_wake:
+                now = time.monotonic_ns()
+                if self.poll_trace is None:
+                    self.poll_trace = dict(first_probe_ns=now, attempt_count=0, rpc_total_ns=0,
+                                           confirmed_ns=[None] * self.ranks)
+                self.poll_trace["last_probe_ns"] = now
+                self.poll_trace["attempt_count"] += 1
             if self.single_result is not None:
                 ranks = self.single_result.result()
                 self.single_result = None
+                if self.poll_trace is not None:
+                    self._record_probe(ranks)
                 if len(ranks) != self.ranks or any(len(items) != len(keys) for items in ranks):
                     raise RuntimeError("missing single-session TP result")
             elif self.layout.async_cycle:
@@ -511,6 +521,8 @@ class Cloud:
                 # has reported. A poll never waits for a device event.
                 self.completion_calls += 1
                 updates = self.engine.rpc("poll_cycle", keys)
+                if self.poll_trace is not None:
+                    self._record_probe(updates)
                 for rank, report in enumerate(updates):
                     if report is None:
                         continue
@@ -605,6 +617,15 @@ class Cloud:
         self.dispatch(early_a2=True)
         return True
 
+    def _record_probe(self, ranks):
+        trace = self.poll_trace
+        now = time.monotonic_ns()
+        trace["last_response_ns"] = now
+        trace["rpc_total_ns"] += now - trace["last_probe_ns"]
+        for i, result in enumerate(ranks):
+            if result is not None:
+                trace["confirmed_ns"][i] = now
+
     def complete(self, sock, key, reports):
         action = self.inflight.pop(key)
         frames = reports[0]["frames"]
@@ -620,6 +641,8 @@ class Cloud:
         progress = {}
         if self.layout.async_cycle and self.cycle_groups and action.stage == self.layout.b:
             progress = dict(completion_calls=self.completion_calls, controller_cpu_ns=time.process_time_ns())
+            if self.poll_trace is not None:
+                progress["poll_trace"], self.poll_trace = self.poll_trace, None
             if self.waiter is not None:
                 progress.update(self.waiter.counters())
         self.observe("completed", action=action, ranks=reports, s_ns=start, e_ns=end,
@@ -674,7 +697,8 @@ class Cloud:
             if self.layout.cycle_notify:
                 from .cycle_progress import CycleWaiter
 
-                self.waiter = CycleWaiter(sock, probe_ms=min(25, max(1, int(1000 * self.lease_seconds))))
+                self.waiter = CycleWaiter(sock, probe_ms=min(25, max(1, int(1000 * self.lease_seconds))),
+                                          observe=self.observe if self.layout.trace_cycle_wake else None)
                 peers = self.engine.rpc("set_cycle_wakeup", self.waiter.wake.getsockname())
                 self.waiter.peer = tuple(peers[0])
             if self.layout.concurrent_ingress:

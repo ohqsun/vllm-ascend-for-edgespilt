@@ -87,6 +87,27 @@ def test_pressure_only_shortens_a_full_queue_and_never_fakes_a_hint():
         assert wait.notifications == 1 and wait.pressure_probes == 1
 
 
+def test_fence_trace_includes_late_packets_without_releasing_a_new_slot():
+    with queue(cooperative=True) as (wait, notifier, _, cycles):
+        wait.observe = Mock()
+        notifier.trace = True
+        notifier.notify(3, Mock(query=Mock(return_value=True)))
+        assert wait.poll(cycles, busy=False, partial=False) == (False, True)
+        report = wait.observe.call_args.kwargs
+        assert report["cycle"] == 3
+        assert 0 < report["fence_queued_ns"] <= report["fence_entered_ns"] <= report["signal_ns"]
+        assert report["signal_ns"] <= report["received_ns"]
+        cycles.popleft()
+        notifier.signal(3)
+        assert wait.poll(cycles, busy=False, partial=False) == (False, False)
+        assert wait.observe.call_args.kwargs["waiting_for"] == 4 and wait.notifications == 1
+        notifier.signal(4)
+        assert wait.poll(cycles, busy=False, partial=False) == (False, True)
+        assert wait.observe.call_args.kwargs["fence_entered_ns"] == 0
+    with pytest.raises(ValueError, match="trace_cycle_wake"):
+        Layout((2,), (8,), (8,), trace_cycle_wake=True)
+
+
 def test_cooperative_notifier_waits_for_download_without_blocking_synchronize():
     with queue(cooperative=True) as (wait, notifier, _, cycles):
         event = Mock()

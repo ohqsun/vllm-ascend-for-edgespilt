@@ -54,6 +54,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     cycle_notify: bool = False
     cooperative_cycle_notify: bool = False
     probe_on_pressure: bool = False
+    trace_cycle_wake: bool = False
     trace_controller_pauses: bool = False
     freeze_controller_gc: bool = False
     shared_eager_output: bool = False
@@ -115,6 +116,8 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("cooperative_cycle_notify requires cycle_notify")
         if self.probe_on_pressure and not (self.cycle_notify and self.cycle_lookahead):
             raise ValueError("probe_on_pressure requires cycle_notify and cycle_lookahead")
+        if self.trace_cycle_wake and not self.cycle_notify:
+            raise ValueError("trace_cycle_wake requires cycle_notify")
         if self.cycle_notify and not self.async_cycle:
             raise ValueError("cycle_notify requires asynchronous graph completion")
         if self.inline_cycle_anchor and not self.async_cycle:

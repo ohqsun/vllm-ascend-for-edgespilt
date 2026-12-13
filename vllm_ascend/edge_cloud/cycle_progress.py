@@ -6,17 +6,20 @@ comes from the ordered worker RPC and its download fence on each rank.
 """
 
 import socket
+import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
 import zmq
 
+_TRACE = struct.Struct("!QQQQ")
+
 
 class FenceNotifier:
     """Wait for rank zero's D2H event without tying up the MP command reader."""
 
-    def __init__(self, address, initializer, device, *, cooperative=False):
+    def __init__(self, address, initializer, device, *, cooperative=False, trace=False):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.connect(address)
         self.sock.setblocking(False)
@@ -25,13 +28,16 @@ class FenceNotifier:
         self.futures = []
         self.lock = Lock()
         self.cooperative = cooperative
+        self.trace = trace
 
     def notify(self, cycle, event):
         self.check()
         with self.lock:
-            self.futures.append(self.pool.submit(self._send, cycle, event))
+            queued_ns = time.monotonic_ns() if self.trace else 0
+            self.futures.append(self.pool.submit(self._send, cycle, event, queued_ns))
 
-    def _send(self, cycle, event):
+    def _send(self, cycle, event, queued_ns):
+        entered_ns = time.monotonic_ns() if self.trace else 0
         if self.cooperative:
             # Only this auxiliary rank-zero thread backs off. The scheduler
             # continues to drain ingress, and the direct single-session path
@@ -40,11 +46,13 @@ class FenceNotifier:
                 time.sleep(0.00005)
         else:
             event.synchronize()
-        self.signal(cycle)
+        self.signal(cycle, queued_ns, entered_ns)
 
-    def signal(self, cycle):
+    def signal(self, cycle, queued_ns=0, entered_ns=0):
         try:
-            self.sock.send(cycle.to_bytes(8, "big"))
+            data = (_TRACE.pack(cycle, queued_ns, entered_ns, time.monotonic_ns())
+                    if self.trace else cycle.to_bytes(8, "big"))
+            self.sock.send(data)
         except (BlockingIOError, ConnectionRefusedError):
             # A periodic probe also handles a full socket or a lost hint.
             pass
@@ -65,8 +73,9 @@ class FenceNotifier:
 class CycleWaiter:
     """One socket owner. Incoming packets wake the same poll as the graph."""
 
-    def __init__(self, data_socket, probe_ms=25):
+    def __init__(self, data_socket, probe_ms=25, observe=None):
         self.data = data_socket
+        self.observe = observe
         self.wake = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.wake.bind(("127.0.0.1", 0))
         self.wake.setblocking(False)
@@ -106,12 +115,20 @@ class CycleWaiter:
             # At most two slots are live. Bound the work even on stale data.
             for _ in range(8):
                 try:
-                    raw, peer = self.wake.recvfrom(16)
+                    raw, peer = self.wake.recvfrom(_TRACE.size + 1)
                 except BlockingIOError:
                     break
-                if len(raw) != 8 or peer != self.peer:
+                if peer != self.peer:
                     continue
-                cycle = int.from_bytes(raw, "big")
+                if self.observe is None and len(raw) == 8:
+                    cycle = int.from_bytes(raw, "big")
+                elif self.observe is not None and len(raw) == _TRACE.size:
+                    cycle, submitted, entered, sent = _TRACE.unpack(raw)
+                    self.observe("cycle_notification", cycle=cycle, waiting_for=first,
+                                 fence_queued_ns=submitted, fence_entered_ns=entered, signal_ns=sent,
+                                 poll_start_ns=now, poll_end_ns=stamp, received_ns=time.monotonic_ns())
+                else:
+                    continue
                 if any(group[0][0] == cycle for group in cycles):
                     self.hint = max(self.hint, cycle)
                     self.notifications += 1

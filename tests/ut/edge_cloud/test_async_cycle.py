@@ -660,6 +660,24 @@ def test_two_graphs_use_distinct_requests_and_a_bounded_fifo():
     assert [c.args[0][0] for c in sock.send_multipart.call_args_list] == [b"one", b"two", b"three"]
 
 
+def test_poll_trace_keeps_first_receipt_for_each_rank():
+    cloud, sock = controller(cycle_lookahead=True, cycle_notify=True, trace_cycle_wake=True)
+    admit(cloud, sock, "a")
+    cloud.dispatch()
+    keys = cloud.cycle_groups[0]
+    cloud.engine.rpc.return_value = [completion(keys, i) if i < 2 else None for i in range(4)]
+    cloud.retire(sock)
+    assert not sock.send_multipart.called
+    early = cloud.poll_trace["last_response_ns"]
+    cloud.engine.rpc.return_value = [None, None, completion(keys, 2), completion(keys, 3)]
+    cloud.retire(sock)
+    events = [c.kwargs for c in cloud.observe.call_args_list if c.args[0] == "completed" and "poll_trace" in c.kwargs]
+    trace = events[0]["poll_trace"]
+    assert len(events) == 1 and trace["attempt_count"] == 2 and cloud.poll_trace is None
+    assert trace["confirmed_ns"] == [early] * 2 + [trace["last_response_ns"]] * 2
+    assert trace["first_probe_ns"] <= early <= trace["last_probe_ns"] <= trace["last_response_ns"]
+
+
 @pytest.mark.parametrize("queued", [True, False])
 def test_early_refill_requires_every_rank_and_waits_for_ack_after_sending(queued):
     cloud, sock = controller(cycle_lookahead=True, refill_on_completion=True, cycle_notify=queued,
