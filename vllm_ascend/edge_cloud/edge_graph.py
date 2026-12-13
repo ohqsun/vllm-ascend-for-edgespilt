@@ -50,7 +50,7 @@ class EdgeGraph:
         with worker.attn[self.stages[0]].context(first):
             return worker.model.last_logits(hidden, residual).argmax(dim=-1)
 
-    def _stage(self, worker, units, items):
+    def _stage(self, worker, units, items, device_token=None):
         n = len(units)
         if n > self.size or any(u.phase != "decode" or u.count != 1 for u in units):
             raise ValueError("edge graph requires one token per live decode row")
@@ -68,17 +68,22 @@ class EdgeGraph:
         else:
             if any(u.entry != self.entry or len(ids) != 1 for u, ids, _ in items):
                 raise ValueError("prefix graph requires one matching cut and one token ID")
-            self.data[:n] = [ids[0] for _, ids, _ in items]
-            self.data[n:] = 0
+            if device_token is None:
+                self.data[:n] = [ids[0] for _, ids, _ in items]
+                self.data[n:] = 0
             for i, s in enumerate(self.stages):
                 self.rows.fill(i, worker._rows(units, tuple(item[2][s] for item in items)))
         self.rows.upload()
-        self.inputs.copy_(self.host, non_blocking=True)
+        if device_token is not None and (self.entry is None or n != 1 or self.size != 1
+                or device_token.shape != self.inputs.shape or device_token.dtype != self.inputs.dtype
+                or device_token.device != self.inputs.device):
+            raise ValueError("invalid predecessor token for the edge prefix graph")
+        self.inputs.copy_(self.host if device_token is None else device_token, non_blocking=True)
 
-    def replay(self, worker, items):
+    def replay(self, worker, items, *, device_token=None):
         units = worker._edge_units(items)
         n = len(units)
-        self._stage(worker, units, items)
+        self._stage(worker, units, items, device_token)
         start = torch.npu.Event(enable_timing=True)
         end = torch.npu.Event(enable_timing=True)
         start.record()

@@ -872,6 +872,28 @@ class SegmentWorker(NPUWorker):
         with torch.npu.stream(self.compute):
             return self.edge_graphs[entry, size].replay(self, items)
 
+    @torch.inference_mode()
+    def edge_linked_step(self, unit, successor, frames, tables):
+        """Consume the real greedy sample locally in an already reserved page."""
+        if (not self.layout.edge_linked_decode or unit.phase != "decode" or unit.end % self.layout.block_size == 0
+                or successor != Work(unit.request, unit.step + 1, unit.entry, unit.end, 1, "decode", True)
+                or successor.end > self.layout.max_model_len):
+            raise ValueError("invalid linked edge step")
+        torch.npu.set_device(self.device)
+        self._refresh_clock()
+        with torch.npu.stream(self.compute):
+            tail = self.edge_graphs[None, 1]
+            prefix = self.edge_graphs[unit.entry, 1]
+            last = self.layout.b + 1
+            tokens, tail_trace = tail.replay(self, ((unit, frames, tables[last], 0.0, 0),))
+            sampled_ns = time.monotonic_ns()
+            # One owner holds both slots for the whole RPC. The cloned
+            # prefix ID is read from the tail graph on this NPU, while the
+            # materialized CPU token is still returned to the caller.
+            pairs, prefix_trace = prefix.replay(self, ((successor, (tokens[0],), tables),),
+                                               device_token=tail.output)
+        return tokens[0], pairs[0], sampled_ns, tail_trace, prefix_trace
+
     def _prefix_host(self, units, ids, tables):
         torch.npu.set_device(self.device)
         with torch.npu.stream(self.compute), set_current_vllm_config(self.vllm_config):

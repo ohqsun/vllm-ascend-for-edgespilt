@@ -56,8 +56,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     eager_lookahead: bool = False
     decode_upload_receipt: bool = False
     single_session_result: bool = False
+    edge_linked_decode: bool = False
 
     def __post_init__(self):
+        if self.edge_linked_decode and not (self.edge_prefix_graph and self.edge_tail_graph):
+            raise ValueError("edge_linked_decode requires both edge graph types")
         if self.single_session_result and not self.cycle_notify:
             raise ValueError("single_session_result requires asynchronous completion notifications")
         if self.decode_upload_receipt and not (self.async_cycle and self.pack_decode_uploads):

@@ -10,7 +10,8 @@ from .test_npu_path import role
 def test_edge_decode_reuse_and_short_final_batch(edge_cloud_target, edge_cloud_dtype):
     checkpoint, cards = edge_cloud_target
     cfg = Layout((2, 4, 6, 8), (512, 1024, 1536, 2048), (16, 32, 48, 64),
-                 max_model_len=2048, blocks=33, edge_prefix_graph=True, edge_tail_graph=True)
+                 max_model_len=2048, blocks=33, edge_prefix_graph=True, edge_tail_graph=True,
+                 edge_linked_decode=True)
     entry = cfg.b
     tables = [tuple(range(1 + 2 * i, 3 + 2 * i)) for i in range(16)]
     offsets = [126] * 16
@@ -55,5 +56,15 @@ def test_edge_decode_reuse_and_short_final_batch(edge_cloud_target, edge_cloud_d
             print("EDGE_GRAPH", step, n, size, max(errors), sampled == expected)
             assert all(error < 0.08 for error in errors)
             assert sampled == expected
+            if n == 1:
+                unit, _, mapping = rows[0]
+                successor = Work(unit.request, unit.step + 1, entry, unit.end, 1, "decode", True)
+                pages = {**mapping, cfg.b + 1: tables[0]}
+                linked, activations, _, left, right = rpc(
+                    "edge_linked_step", unit, successor, eager[0], pages)[0]
+                ref, _ = rpc("edge_replay", entry, 1, [(successor, (sampled[0],), pages)])[0]
+                assert linked == sampled[0] and activations == ref[0]
+                assert left["device_end_ns"] <= right["device_start_ns"]
+                print("LINKED_EDGE", unit.start, linked, "exact")
             for i in range(n):
                 offsets[i] += 1

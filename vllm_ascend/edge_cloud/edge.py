@@ -71,6 +71,37 @@ class Edge:
         self.observe(method, unit=unit, start_ns=start, end_ns=end)
         return value
 
+    def linked_successor(self, unit, length, greedy, ignore_eos):
+        if (not self.layout.edge_linked_decode or len(self.ledger.sessions) != 1
+                or not greedy or not ignore_eos or unit.phase != "decode" or unit.end >= length
+                or unit.end % self.layout.block_size == 0):
+            return None
+        # The current reservation already covers the successor at every
+        # layer. At a page boundary use the ordinary begin/allocate path.
+        return Work(unit.request, unit.step + 1, unit.entry, unit.end, 1, "decode", True)
+
+    async def linked_step(self, unit, successor, pair, tables):
+        def run():
+            start = time.monotonic_ns()
+            result = self.engine.rpc("edge_linked_step", unit, successor, pair, tables)[0]
+            return start, time.monotonic_ns(), result
+
+        start, end, (token, frames, sampled, tail, prefix) = await asyncio.get_running_loop().run_in_executor(
+            self.device_queue, run)
+        if not start <= sampled <= end:
+            raise RuntimeError("invalid local linked step clock")
+        # Split this single host call only at a measured worker timestamp.
+        # Keep the actual client-send timestamp independent of the sample.
+        for method, member, begin, finish, details in (
+            ("edge_tail", unit, start, sampled, tail), ("edge_prefix", successor, sampled, end, prefix)
+        ):
+            if method == "edge_prefix":
+                self.observe("prefix_queue", unit=member, ns=sampled)
+            self.observe("edge_batch", method=method, members=[member], start_ns=begin, end_ns=finish,
+                         linked=True, linked_start_ns=start, linked_end_ns=end, **details)
+            self.observe(method, unit=member, start_ns=begin, end_ns=finish, linked=True)
+        return token, frames, sampled
+
     async def generate(self, ctx, frontend, peer, req):
         r = req.request
         self.observe("edge_received", request=r, ns=time.monotonic_ns())
@@ -100,11 +131,21 @@ class Edge:
                 raise ValueError(result.detail or "cloud response ID mismatch")
             return result, tensors
 
+        pending_prefix = None
+
         async def run_step(unit, ids):
+            nonlocal pending_prefix
             self.ledger.begin(unit)
-            self.observe("prefix_queue", unit=unit, ns=time.monotonic_ns())
+            if pending_prefix is None:
+                self.observe("prefix_queue", unit=unit, ns=time.monotonic_ns())
             tables = {s: self.ledger.table(unit, s) for s in path}
-            frames = await self.device_step("edge_prefix", unit, ids, tables)
+            if pending_prefix is None:
+                frames = await self.device_step("edge_prefix", unit, ids, tables)
+            else:
+                expected, token_id, frames = pending_prefix
+                pending_prefix = None
+                if unit != expected or ids != (token_id,):
+                    raise RuntimeError("linked edge result does not match the sampled successor")
             self.observe("upload", unit=unit, ns=time.monotonic_ns())
             result, pair = await exchange(Message("work", r, work=unit), frames)
             if result.kind != "result" or result.work != unit:
@@ -113,10 +154,17 @@ class Edge:
                 model = self.engine.config.model_config
                 check_frames(pair, unit.count, model.hf_text_config.hidden_size, model.dtype.itemsize)
             self.observe("tail_queue", unit=unit, ns=time.monotonic_ns())
-            token = await self.device_step("edge_tail", unit, pair, tables[path[-1]],
-                                           sampling.temperature, sampling.seed)
+            successor = self.linked_successor(unit, length, sampling.temperature == 0, req.ignore_eos)
+            if successor is None:
+                token = await self.device_step("edge_tail", unit, pair, tables[path[-1]],
+                                               sampling.temperature, sampling.seed)
+                sampled = None
+            else:
+                token, frames, sampled = await self.linked_step(unit, successor, pair, tables)
+                pending_prefix = successor, token, frames
             self.ledger.finish(unit)
-            self.observe("edge_done", unit=unit, ns=time.monotonic_ns(), token=token)
+            self.observe("edge_done", unit=unit, ns=sampled if sampled is not None else time.monotonic_ns(),
+                         token=token)
             return token
 
         try:
