@@ -11,6 +11,13 @@ def test_cloud_and_edge_use_independent_endpoints_and_devices():
     assert cloud.ingress_batch == 1
     assert edge.cuts == [4, 8] and edge.heartbeat_seconds == 10
     assert (edge.edge_prefix_batch, edge.edge_tail_batch) == (1, 1)
+    assert edge.tensor_parallel_size == 1
+
+
+def test_edge_group_can_override_its_tensor_parallel_size():
+    edge = parse_args(["edge", "--layout", "layout.json", "--bind", "edge",
+                       "--cloud", "cloud", "--cuts", "8", "--tensor-parallel-size", "4"])
+    assert edge.tensor_parallel_size == 4
 
 
 def test_edge_batching_switch_and_independent_override():

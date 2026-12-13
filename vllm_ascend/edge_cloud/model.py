@@ -109,11 +109,9 @@ class PartitionedQwen3(Qwen3ForCausalLM):
             torch.distributed.all_reduce(target[0], group=group.device_group)
         return target[0], target[1]
 
-    def last_logits(self, hidden: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
+    def last_logits(self, hidden: torch.Tensor, residual: torch.Tensor) -> torch.Tensor | None:
         normed, _ = self.model.norm(hidden, residual)
-        logits = self.compute_logits(normed)
-        assert logits is not None
-        return logits
+        return self.compute_logits(normed)
 
 
 def load_partition(

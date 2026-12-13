@@ -692,13 +692,16 @@ class SegmentWorker(NPUWorker):
                     with self.attn[stage].context(batch):
                         hidden = self.model.embed_input_ids(tokens)
                 hidden, residual = self.attn[stage].forward(self.model, batch, hidden, residual)
-            host = self._to_host((hidden, residual))
+            # TP projections return replicated hidden states. Only rank zero
+            # exports the two boundary frames to the edge service.
+            host = self._to_host((hidden, residual)) if self.rank == 0 else None
             self.compute.synchronize()
         return host
 
     @torch.inference_mode()
     def edge_prefix(self, unit: Work, ids, tables):
-        return self.frames(self._prefix_host((unit,), ids, (tables,)))
+        host = self._prefix_host((unit,), ids, (tables,))
+        return self.frames(host) if host is not None else None
 
     @torch.inference_mode()
     def edge_prefix_batch(self, items):
@@ -707,6 +710,8 @@ class SegmentWorker(NPUWorker):
             raise ValueError("packed prefixes require one cut and matching token rows")
         tokens = [token for _, ids, _ in items for token in ids]
         host = self._prefix_host(units, tokens, tuple(table for _, _, table in items))
+        if host is None:
+            return None
         return [self.frames(part) for part in host.split([u.count for u in units], dim=1)]
 
     def _sample_row(self, logits, request, temperature, seed):
@@ -731,6 +736,10 @@ class SegmentWorker(NPUWorker):
                 return None
             with self.attn[stage].context(batch):
                 logits = self.model.last_logits(hidden[-1:], residual[-1:])
+            if self.rank != 0:
+                self.compute.synchronize()
+                return None
+            assert logits is not None
             token = self._sample_row(logits, unit.request, temperature, seed).item()
             return (token, logits.float().cpu().tolist()) if return_logits else token
 
@@ -755,6 +764,10 @@ class SegmentWorker(NPUWorker):
             last_rows = torch.tensor([rows.offsets[i + 1] - 1 for i in emitting], device=self.device)
             with self.attn[stage].context(batch):
                 logits = self.model.last_logits(hidden.index_select(0, last_rows), residual.index_select(0, last_rows))
+            if self.rank != 0:
+                self.compute.synchronize()
+                return None
+            assert logits is not None
             if all(items[i][3] == 0 for i in emitting):
                 sampled = logits.argmax(dim=-1)
             else:

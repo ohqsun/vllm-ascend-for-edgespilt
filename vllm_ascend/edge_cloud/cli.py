@@ -34,7 +34,7 @@ def build_parser():
     for role in (edge, cloud):
         role.add_argument("--bind", required=True, help="ZeroMQ TCP bind endpoint")
         role.add_argument("--events", help="Write per-unit and device events as JSONL")
-    for role in (cloud, profile):
+    for role in (cloud, edge, profile):
         role.add_argument("--tensor-parallel-size", type=int, default=1)
     cloud.add_argument("--cost-profile", help="Measured costs from the profile command")
     profile.add_argument("--output", required=True, help="Destination cost-table JSON")

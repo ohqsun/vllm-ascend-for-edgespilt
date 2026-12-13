@@ -20,8 +20,6 @@ class SegmentExecutor:
     def __init__(self, model: str, layout: Layout, entries: tuple[int, ...] | None,
                  tp: int = 1, dtype: str = "bfloat16", revision: str | None = None,
                  memory: float = 0.9):
-        if entries is not None and tp != 1:
-            raise ValueError("edge workers use one NPU device per process")
         if current_platform.device_type != "npu" or not vllm_version_is("0.23.0"):
             raise ValueError("use vLLM 0.23.0 with the vLLM-Ascend plugin")
         if get_ascend_device_type() not in (AscendDeviceType.A2, AscendDeviceType.A3) or layout.block_size != 128:
@@ -34,7 +32,7 @@ class SegmentExecutor:
             enable_prefix_caching=False, enforce_eager=True, enable_chunked_prefill=True,
             async_scheduling=False, gpu_memory_utilization=memory,
             worker_cls="vllm_ascend.edge_cloud.worker.SegmentWorker",
-            distributed_executor_backend="mp" if entries is None else "uni",
+            distributed_executor_backend="mp" if entries is None or tp > 1 else "uni",
             additional_config={"edge_cloud": {
                 "layout": msgspec.to_builtins(layout), "entries": entries,
             }},
