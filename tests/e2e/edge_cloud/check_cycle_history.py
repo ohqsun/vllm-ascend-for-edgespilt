@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Teacher-force real token histories, compare variable/padded eager and two graph slots.
+
+Run on the four cloud ranks in an isolated process. The test also loads the
+prefix and tail on TP4 so the three paths receive identical activation tensors.
+The service benchmark separately tests the actual TP1/TP4 boundary.
+"""
+
+import argparse
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import torch
+from vllm.config import set_current_vllm_config
+
+from vllm_ascend.edge_cloud import executor
+from vllm_ascend.edge_cloud.pages import BatchRows
+from vllm_ascend.edge_cloud.protocol import Action, Layout, Work
+from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+
+class ReferenceWorker(SegmentWorker):
+    def load_model(self, **kwargs):
+        with patch("vllm_ascend.edge_cloud.worker.local_stages",
+                   side_effect=lambda layout, entries: tuple(range(-1, layout.b + 2))):
+            return super().load_model(**kwargs)
+
+
+@torch.inference_mode()
+def paired_replay_on_rank(w, repeats):
+    """Measure consecutive graph calls with the data already staged.
+
+    Run after the real-history check. Reuse its final position for timing
+    only. No snapshot, fence, download, or host synchronization intervenes
+    between the two graph launches. Both clocks are saved after the pair.
+    """
+    results = []
+    with torch.npu.stream(w.compute):
+        for left, a in w.cycles.items():
+            for right, b in w.next_cycles.items():
+                count = repeats + 2
+                x = a.ticks.new_empty((count, *a.ticks.shape))
+                y = b.ticks.new_empty((count, *b.ticks.shape))
+                for i in range(count):
+                    a.graph.replay()
+                    b.graph.replay()
+                    x[i].copy_(a.ticks)
+                    y[i].copy_(b.ticks)
+                previous = x[2:, -2, 0].cpu().tolist()
+                following = y[2:, 0, 0].cpu().tolist()
+                gaps = [(end - start) / 50 for start, end in zip(previous, following, strict=True)]
+                assert len(gaps) == repeats and min(gaps) >= 0
+                results.append(dict(left=left, right=right, prev_tick=previous, next_tick=following, gap_us=gaps))
+    return results
+
+
+@torch.inference_mode()
+def compare_kernels_on_rank(w):
+    """Separate batch-size effects from the KV mask, with synthetic stress inputs.
+
+    Use the first B-only case from check_cycle_model --production-shapes.
+    Compare two variable-length eager paths and the production fixed-length
+    mask in eager mode. Teacher-forced rows reset the input at every layer.
+    The independent paths accumulate any differences through the whole suffix.
+    This diagnostic does not relax the separate boundary regression test.
+    """
+    from vllm_ascend.ops.rotary_embedding import update_cos_sin
+
+    with torch.npu.stream(w.compute), set_current_vllm_config(w.vllm_config):
+        stage = w.layout.b
+        cap = w.cycles[stage]
+        attention = w.attn[stage]
+        n = cap.sizes[0]
+        pos = 1022 + stage
+        width = w.layout.pages_per_full_context
+        unit = Work(str(stage), 0, stage, pos, 1, "decode", True)
+        table = tuple(range(width * stage + 1, width * (stage + 1) + 1))
+        r = w._rows((unit,), (table,))
+        a = attention.prepare(r)
+        b = attention.prepare(BatchRows(list(range(n + 1)), r.positions + [0] * (n - 1),
+                                        r.seq_lens + [1] * (n - 1), r.slots + list(range(1, n)),
+                                        r.tables + [[0] * width for _ in range(n - 1)]))
+        c = cap.banks[0].batch
+        cap.metadata.fill(0, r)
+        cap.metadata.upload()
+        mask = (cap.kv_index[None, :] > c.positions[:, None]).view(n, 1, 1, w.layout.max_model_len)
+        next(iter(c.metadata.values())).cycle_kv_mask = mask
+        layers = w.vllm_config.compilation_config.static_forward_context
+        for name in attention.names:
+            cache = layers[name].kv_cache
+            for page in range(4 * width + 1):
+                cache[:, page].fill_((page % 9 - 4) / 128)
+        gen = torch.Generator().manual_seed(17)
+        small = tuple((torch.randn(1, w.width, generator=gen) * 0.03).to(w.device, dtype=w.dtype)
+                      for _ in range(2))
+
+        def pad(pair):
+            return tuple(torch.cat([x[:1], x.new_zeros((n - 1, w.width))]) for x in pair)
+
+        def run(layer, batch, pair):
+            with attention.context(batch):
+                update_cos_sin(batch.positions)
+                return layer(batch.positions, *pair)
+
+        def diff(pair, ref):
+            return max(float((x[:1].float() - y[:1].float()).norm() / y[:1].float().norm().clamp_min(1e-6))
+                       for x, y in zip(pair, ref, strict=True))
+
+        wide = masked = pad(small)
+        records = []
+        for i in range(*w.model.ranges[stage]):
+            layer = w.model.model.layers[i]
+            teacher = pad(small)
+            small = run(layer, a, small)
+            wide = run(layer, b, wide)
+            masked = run(layer, c, masked)
+            forced_wide = run(layer, b, teacher)
+            forced_mask = run(layer, c, teacher)
+            records.append(dict(layer=i, wide_vs_single=diff(wide, small), masked_vs_single=diff(masked, small),
+                                masked_vs_wide=diff(masked, wide), forced_wide_vs_single=diff(forced_wide, small),
+                                forced_mask_vs_wide=diff(forced_mask, forced_wide)))
+        return records
+
+
+@torch.inference_mode()
+def test_histories_on_rank(worker, sequences, positions):
+    w = worker
+    pages = w.layout.pages_per_full_context
+    last = w.layout.b + 1
+    results = []
+
+    def table(i):
+        return tuple(range(i * pages + 1, (i + 1) * pages + 1))
+
+    def forward(s, members, tables, pair=None, ids=None):
+        attention = w.attn[s]
+        batch = attention.prepare(w._rows(members, tables))
+        if pair is None:
+            with attention.context(batch):
+                pair = w.model.embed_input_ids(torch.tensor(ids, device=w.device)), None
+        outputs = attention.forward(w.model, batch, *pair)
+        if s == last and members[0].phase == "decode":
+            with attention.context(batch):
+                logits = w.model.last_logits(*outputs)
+                return logits.float().cpu() if logits is not None else None
+        return outputs
+
+    def compare(h, ref):
+        return max(float((x - y).norm() / y.norm().clamp_min(1e-8)) for x, y in zip(h, ref, strict=True))
+
+    def snapshot(output, members):
+        n = len(members)
+        z = tuple(x[:n] for x in output)
+        logits = forward(last, members, tuple(table(u.entry) for u in members), z)
+        return tuple(x.float().cpu() for x in z), logits
+
+    with torch.npu.stream(w.compute), set_current_vllm_config(w.vllm_config):
+        consumed = 0
+        for pos in positions:
+            entries = {}
+            for i, sequence in enumerate(sequences):
+                # Replay teacher tokens since the last check. Earlier device
+                # paths may overwrite only the current query's cache slot.
+                for start in range(consumed, pos, 256):
+                    ids = sequence[start:min(start + 256, pos)]
+                    u = Work(str(i), start, i, start, len(ids), "prefill", False)
+                    pair = None
+                    for s in range(-1, last + 1):
+                        pair = forward(s, (u,), (table(i),), pair, ids)
+                u = Work(str(i), pos, i, pos, 1, "decode", True)
+                pair = None
+                for s in range(-1, i):
+                    pair = forward(s, (u,), (table(i),), pair, [sequence[pos]])
+                entries[i] = (u, tuple(x.clone() for x in pair))
+            consumed = pos
+            for first in range(last):
+                members = ()
+                commands = []
+                for i in range(first, last):
+                    members = (*members, entries[i][0])
+                    action = Action(pos, i, members, len(members) - 1)
+                    commands.append((action, tuple(table(u.entry) for u in members)))
+
+                def stage(cap):
+                    for u in members:
+                        ready = torch.npu.Event()
+                        ready.record()
+                        w.inputs[u.request] = entries[u.entry][1], ready
+                    return cap.stage(w, commands)
+
+                def eager():
+                    pair = None
+                    for a, tables in commands:
+                        new = entries[a.stage][1]
+                        joined = (new if pair is None else
+                                  tuple(torch.cat([x, y]) for x, y in zip(pair, new, strict=True)))
+                        pair = forward(a.stage, a.members, tables, joined)
+                    return snapshot(pair, members)
+
+                def masked(cap, replay):
+                    refs = stage(cap)
+                    if replay:
+                        cap.graph.replay()
+                        output = cap.output
+                    else:
+                        for j, (bank, (a, _)) in enumerate(zip(cap.banks, commands, strict=True)):
+                            mask = (cap.kv_index[None, :] > bank.batch.positions[:, None]).view(
+                                -1, 1, 1, w.layout.max_model_len)
+                            next(iter(bank.batch.metadata.values())).cycle_kv_mask = mask
+                            output = w.attn[a.stage].forward(w.model, bank.batch, *bank.inputs.unbind())
+                            if a.stage != w.layout.b:
+                                for dest, src in zip(cap.banks[j + 1].inputs.unbind(), output, strict=True):
+                                    dest[:a.rows].copy_(src[:a.rows])
+                    result = snapshot(output, members)
+                    del refs
+                    return result
+
+                variable, dynamic_logits = eager()
+                padded, padded_logits = masked(w.cycles[first], False)
+                actual, actual_logits = masked(w.cycles[first], True)
+                other, other_logits = masked(w.next_cycles[first], True)
+                repeated, repeat_logits = masked(w.cycles[first], True)
+                row = dict(pos=pos, first=first, active=len(members),
+                           vs_padded=compare(actual, padded), vs_dynamic=compare(actual, variable),
+                           vs_second_slot=compare(actual, other), vs_repeat=compare(actual, repeated))
+                if actual_logits is not None:
+                    for key, logits in (("dynamic", dynamic_logits), ("padded", padded_logits),
+                                        ("replay", actual_logits), ("other", other_logits),
+                                        ("repeat", repeat_logits)):
+                        row[key] = logits.argmax(-1).tolist()
+                    row["vs_dynamic_logits"] = compare((actual_logits,), (dynamic_logits,))
+                    row["vs_padded_logits"] = compare((actual_logits,), (padded_logits,))
+                    row["teacher_next"] = [sequences[u.entry][pos + 1] for u in members]
+                results.append(row)
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("model")
+    parser.add_argument("trace", type=Path)
+    parser.add_argument("result", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--tp", type=int, default=4)
+    parser.add_argument("--kernel-report", type=Path)
+    parser.add_argument("--pair-report", type=Path)
+    args = parser.parse_args()
+    prompts = [json.loads(line) for line in args.trace.read_text().splitlines()][:4]
+    answer = {q["request"]: q["tokens"] for q in json.loads(args.result.read_text())["requests"]}
+    assert [q["cut"] for q in prompts] == [2, 4, 6, 8]
+    sequences = [q["prompt_ids"] + answer[q["request"]] for q in prompts]
+    assert all(len(s) == 2048 for s in sequences)
+    layout = Layout((2, 4, 6, 8), (512, 1024, 1536, 2048), (16, 32, 48, 64),
+                    decode_tokens=(16, 32, 48, 64), max_model_len=2048, blocks=65,
+                    frozen_cycle_graph=True, retire_cycle_together=True, overlap_uploads=True,
+                    pack_decode_uploads=True, async_cycle=True, cycle_lookahead=True, compact_cycle_inputs=True)
+    default_args = executor.EngineArgs
+
+    def reference(**kwargs):
+        kwargs["worker_cls"] = "tests.e2e.edge_cloud.check_cycle_history.ReferenceWorker"
+        return default_args(**kwargs)
+
+    with patch.object(executor, "EngineArgs", side_effect=reference):
+        engine = executor.SegmentExecutor(args.model, layout, None, args.tp, dtype="bfloat16")
+    try:
+        rows = engine.engine.collective_rpc(test_histories_on_rank, args=(sequences, (1024, 1152, 2046)))
+        args.output.write_text(json.dumps(rows, indent=2))
+        if args.pair_report:
+            pairs = engine.engine.collective_rpc(paired_replay_on_rank, args=(32,))
+            args.pair_report.write_text(json.dumps(pairs, indent=2))
+        if args.kernel_report:
+            kernels = engine.engine.collective_rpc(compare_kernels_on_rank)
+            args.kernel_report.write_text(json.dumps(kernels, indent=2))
+        for rank in rows:
+            assert len(rank) == 12
+            for row in rank:
+                assert row["vs_padded"] == row["vs_second_slot"] == row["vs_repeat"] == 0
+        for row in rows[0]:
+            assert row["replay"] == row["padded"] == row["other"] == row["repeat"]
+            assert row["replay"] == row["dynamic"]
+        print("All dynamic/padded/slot/repeat greedy decisions matched.", flush=True)
+    finally:
+        engine.close()
+
+
+if __name__ == "__main__":
+    main()
