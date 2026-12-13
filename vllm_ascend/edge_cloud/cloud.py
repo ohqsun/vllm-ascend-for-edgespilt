@@ -355,11 +355,16 @@ class Cloud:
                     single = (self.layout.single_session_result and graph and not self.inflight
                               and not self.waiting and len(self.sessions) == 1)
                     submitted = time.monotonic_ns()
+                    queued_ranks = 0
                     if single:
                         # Return to the socket owner immediately. A newly
                         # admitted session uses normal MP dispatch on the next
                         # turn. Never block a known independent stream of work.
                         self.single_result = self.engine.submit("single_cycle_result", commands)
+                    elif self.layout.queue_eager_successor:
+                        # Keep the MP command readers available even when the
+                        # previous mixed batch is still submitting operators.
+                        queued_ranks = sum(self.engine.rpc("start_ordered_cycle", commands, graph))
                     elif not graph and self.layout.background_eager:
                         self.engine.rpc("start_eager_cycle", commands)
                     else:
@@ -373,7 +378,8 @@ class Cloud:
                                      pick_ns=frozen, v_ns=submitted, launch_return_ns=returned,
                                      cycle_graph=graph, eager_cycle=not graph, lookahead=ahead,
                                      single_result=single,
-                                     asynchronous=single or (not graph and self.layout.background_eager),
+                                     asynchronous=single or bool(queued_ranks) or (not graph and self.layout.background_eager),
+                                     submission_queue_ranks=queued_ranks,
                                      background_eager=not graph and self.layout.background_eager,
                                      kv_pages=sum(map(len, tables)), **decision)
                     return

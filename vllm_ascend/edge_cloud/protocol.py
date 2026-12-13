@@ -58,6 +58,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     eager_cycle: bool = False
     eager_lookahead: bool = False
     background_eager: bool = False
+    queue_eager_successor: bool = False
     decode_upload_receipt: bool = False
     single_session_result: bool = False
     single_graph_upload: bool = False
@@ -76,6 +77,8 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("single_session_result requires asynchronous completion notifications")
         if self.decode_upload_receipt and not (self.async_cycle and self.pack_decode_uploads):
             raise ValueError("decode_upload_receipt requires packed rank-local uploads and asynchronous cycles")
+        if self.queue_eager_successor and not self.background_eager:
+            raise ValueError("queue_eager_successor requires background_eager")
         if self.background_eager and not (self.eager_lookahead and self.cycle_notify and not self.concurrent_ingress):
             raise ValueError("background_eager needs eager lookahead, cycle notifications and its own forward queue")
         if self.eager_lookahead and not (self.eager_cycle and self.cycle_lookahead):

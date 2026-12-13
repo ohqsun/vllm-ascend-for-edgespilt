@@ -176,6 +176,7 @@ class SegmentWorker(NPUWorker):
         self.timer = EventClock(self.compute)
         self.forward_task = None
         self.forward_cycle = None
+        self.forward_queue = {}
         self.next_descriptor = None
         self.forward_pool = None
         self.launch_wakeup = None
@@ -690,6 +691,47 @@ class SegmentWorker(NPUWorker):
         self.forward_cycle = commands[0][0].cycle
         self.forward_task = self.forward_pool.submit(self.launch_eager_cycle, commands)
 
+    def _advance_submissions(self):
+        """The MP reader is the only owner of the submission queue."""
+        while self.forward_queue:
+            cycle = next(iter(self.forward_queue))
+            task = self.forward_queue[cycle]
+            if not task.done():
+                return
+            task.result()  # Propagate errors even if the producer already recorded B.
+            del self.forward_queue[cycle]
+        self.forward_task = None
+
+    def start_ordered_cycle(self, commands, graph):
+        """Accept one frozen cycle in TP order without joining a busy producer.
+
+        Only a mixed cycle or work behind a busy producer needs a thread hop.
+        Host completion and device completion remain separate. At most two
+        frozen cycles own slots, including a command queued but not yet run.
+        """
+        if not self.layout.queue_eager_successor or not commands:
+            raise RuntimeError("expected a frozen cycle for the ordered producer")
+        self._advance_submissions()
+        cycle = commands[0][0].cycle
+        if len(self.forward_queue) >= 2 or (self.forward_queue and cycle <= max(self.forward_queue)):
+            raise RuntimeError("out-of-order or excess submission")
+        previous = self.forward_task
+        if graph and previous is None:
+            self.launch_cycle(commands)
+            return False
+
+        def issue():
+            if previous is not None:
+                previous.result()  # Never issue a successor of a failed submission.
+            if graph:
+                self.launch_cycle(commands)
+            else:
+                self.launch_eager_cycle(commands)
+
+        self.forward_task = self.forward_pool.submit(issue)
+        self.forward_queue[cycle] = self.forward_task
+        return True
+
     def launch_eager_cycle(self, commands):
         """Submit a complete frozen prefill or mixed suffix in TP order.
 
@@ -742,13 +784,13 @@ class SegmentWorker(NPUWorker):
     def launch_cycle(self, commands, *, notify=True):
         from .cycle_graph import fits_reserved
         entered_ns = time.monotonic_ns()
-        if self.layout.background_eager:
+        if self.layout.background_eager and not self.layout.queue_eager_successor:
             self._finish_eager(wait=True)
         first = commands[0][0].stage
         slot = self.cycle_serial % 2 if self.layout.cycle_lookahead else 0
         cap = (self.next_cycles if slot else self.cycles)[first]
         if self.layout.cycle_lookahead and any(
-            item.cycle_timing and (item.cycle_timing[3] - 1) % 2 == slot for item in self.running.values()
+            item.cycle_timing and (item.cycle_timing[3] - 1) % 2 == slot for item in tuple(self.running.values())
         ):
             raise RuntimeError("attempted to overwrite a live graph slot")
         if self.layout.cycle_boundary != "masked":
@@ -852,7 +894,11 @@ class SegmentWorker(NPUWorker):
 
     def poll_cycle(self, keys):
         """Release a complete cycle once. All earlier stages precede B on one stream."""
-        if self.layout.background_eager and not self._finish_eager(wait=False):
+        if self.layout.queue_eager_successor:
+            self._advance_submissions()
+            if keys[-1][0] in self.forward_queue:
+                return None
+        elif self.layout.background_eager and not self._finish_eager(wait=False):
             # The producer can publish B's running entry before it has
             # registered the completion event. Retire only older work until
             # the entire host command is known to have succeeded.

@@ -81,6 +81,77 @@ def test_failure_on_forward_thread_surfaces_before_another_cycle():
         SegmentWorker._finish_eager(rank, wait=False)
 
 
+@pytest.mark.parametrize("graph", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+def test_ordered_worker_queue_never_waits_for_previous_issue_or_overtakes_it(graph, fail):
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    with pytest.raises(ValueError, match="queue_eager_successor"):
+        controller(queue_eager_successor=True)
+    cloud, sock = controller(cycle_lookahead=True, eager_cycle=True, eager_lookahead=True,
+                             cycle_notify=True, background_eager=True, queue_eager_successor=True)
+    admit(cloud, sock, "a", phase="prefill")
+    cloud.engine.rpc.return_value = [True] * 4
+    cloud.dispatch()
+    first = cloud.engine.rpc.call_args.args
+    assert first[0] == "start_ordered_cycle" and not first[-1]
+    admit(cloud, sock, "b", phase="decode" if graph else "prefill")
+    cloud.dispatch()
+    second = cloud.engine.rpc.call_args.args
+    assert second[0] == "start_ordered_cycle" and second[-1] == graph
+    left, right = cloud.cycle_groups
+    gate, started, release = Event(), Event(), Event()
+    received = []
+
+    def forward(commands):
+        received.append(commands[0][0].cycle)
+        if len(received) == 1:
+            started.set()
+            assert gate.wait(4)
+            if fail:
+                raise RuntimeError("submission error")
+        else:
+            assert release.wait(4)
+
+    rank = SimpleNamespace(layout=cloud.layout, forward_task=None, forward_queue={}, running={left[-1]: 1, right[-1]: 1},
+                           cycle_notifier=None, _ready=lambda key: True, retire=lambda key: key,
+                           launch_eager_cycle=forward, launch_cycle=forward)
+    rank._advance_submissions = lambda: SegmentWorker._advance_submissions(rank)
+    with ThreadPoolExecutor(max_workers=1) as rank.forward_pool:
+        try:
+            assert SegmentWorker.start_ordered_cycle(rank, *first[1:])
+            assert started.wait(2)
+            previous = rank.forward_task
+            assert SegmentWorker.start_ordered_cycle(rank, *second[1:])
+            assert not previous.done()
+            assert SegmentWorker.poll_cycle(rank, left) is None
+            with pytest.raises(RuntimeError, match="excess submission"):
+                SegmentWorker.start_ordered_cycle(rank, *second[1:])
+            gate.set()
+            if fail:
+                with pytest.raises(RuntimeError, match="submission error"):
+                    rank.forward_task.result(timeout=2)
+                with pytest.raises(RuntimeError, match="submission error"):
+                    SegmentWorker.poll_cycle(rank, left)
+                assert received == [left[0][0]]
+                return
+            previous.result(timeout=2)
+            assert SegmentWorker.poll_cycle(rank, left) == list(left)
+            assert SegmentWorker.poll_cycle(rank, right) is None
+            release.set()
+            rank.forward_task.result(timeout=2)
+            assert SegmentWorker.poll_cycle(rank, right) == list(right)
+            assert rank.forward_task is None and not rank.forward_queue
+            assert received == [left[0][0], right[0][0]]
+            # A graph with no pending producer runs in the reader as usual.
+            rank.launch_cycle = Mock()
+            assert not SegmentWorker.start_ordered_cycle(rank, second[1], True)
+            rank.launch_cycle.assert_called_once_with(second[1])
+        finally:
+            gate.set()
+            release.set()
+
+
 def put_eligible(cloud, sock, name, phase="decode"):
     cloud.open(name.encode(), Message("open", name, model_key="weights", entry=0, length=2))
     cloud.admit(sock)
