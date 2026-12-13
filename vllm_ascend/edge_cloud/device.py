@@ -108,7 +108,13 @@ class SegmentAttention:
     def context(self, batch):
         n = batch.positions.numel()
         with set_ascend_forward_context(batch.metadata, self.cfg, num_tokens=n, num_actual_tokens=n):
-            get_forward_context().slot_mapping = batch.layer_slots
+            ctx = get_forward_context()
+            ctx.slot_mapping = batch.layer_slots
+            # vLLM's fast MoE cold start consumes a model-wide list from index
+            # zero in every new forward context. A suffix (or the edge tail)
+            # can begin at any owned layer. Use each operator's registered
+            # checkpoint name, without changing the shared compilation config.
+            ctx.all_moe_layers = None
             yield
 
     def forward_out(self, model, batch, hidden, residual, target):
