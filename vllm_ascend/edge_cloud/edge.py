@@ -161,10 +161,33 @@ class Edge:
                         self.ledger.release(r)
                         self.cond.notify_all()
 
+    async def warm_batches(self):
+        """Exercise multi-row eager kernels on the serving thread before bind.
+
+        A single request per edge never takes these paths during ordinary
+        warmup. No live pages exist yet. Both rows have distinct write slots
+        in page zero, which the ledger excludes from all user allocations.
+        """
+        if self.batches is None or min(self.layout.max_model_len, self.layout.block_size,
+                                       self.layout.sequences[-1], self.layout.decode_limits[-1]) < 2:
+            return
+        for entry in self.entries:
+            rows = tuple(Work(f"warmup-{i}", 1, entry, i, 1, "decode", True) for i in range(2))
+            tables = {s: (0,) for s in range(-1, entry)}
+            items = tuple((row, (0,), tables) for row in rows)
+            start = time.monotonic_ns()
+            pairs = await self.rpc("edge_prefix_batch", items)
+            mid = time.monotonic_ns()
+            tail = tuple((row, pair, (0,), 0.0, None) for row, pair in zip(rows, pairs, strict=True))
+            tokens = await self.rpc("edge_tail_batch", tail)
+            end = time.monotonic_ns()
+            if len(tokens) != len(rows) or any(token is None for token in tokens):
+                raise RuntimeError("incomplete edge batch warmup")
+            self.observe("edge_warm_batches", entry=entry, start_ns=start, prefix_end_ns=mid, end_ns=end)
+
     async def serve(self, endpoint):
         ctx = zmq.asyncio.Context()
         sock = ctx.socket(zmq.ROUTER)
-        sock.bind(endpoint)
         tasks = {}
 
         async def handle(peer, req):
@@ -176,6 +199,9 @@ class Edge:
                 tasks.pop(req.request, None)
 
         try:
+            if self.layout.warm_edge_batches:
+                await self.warm_batches()
+            sock.bind(endpoint)
             while True:
                 peer, *frames = await sock.recv_multipart()
                 msg = None

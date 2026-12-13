@@ -49,6 +49,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     edge_prefix_graph: bool = False
     edge_tail_graph: bool = False
     inline_cycle_anchor: bool = False
+    warm_edge_batches: bool = False
 
     def __post_init__(self):
         if self.inline_cycle_anchor and not self.async_cycle:
