@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 import msgspec
 import zmq
 
-from .pages import PageLedger
+from .input_region import create_input, write_group
 from .output_region import create_output, planes
+from .pages import PageLedger
 from .protocol import Action, Message
 from .scheduler import FixedAB
 from .transport import check_frames, pack, split_frames, unpack
@@ -61,6 +62,8 @@ class Cloud:
         self.cycle_reports = {}
         self.waiter = None
         self.shared_output = None
+        self.shared_input = None
+        self.input_position = 0
         self.completion_calls = 0
         self.start_receipt = None
         self.partial_reports = {}
@@ -177,6 +180,7 @@ class Cloud:
                    and self.layout.single_decode_transfer(tuple(u for u, _ in staged)))
         direct = (receipt and final and self.layout.single_graph_upload and not self.inflight
                   and not self.waiting and len(self.sessions) == len(staged) == 1)
+        shared_bytes = 0
         if receipt:
             # The socket owner has drained this pass. No other upload or
             # ready session can claim the predicted first row. Selection is
@@ -187,7 +191,18 @@ class Cloud:
                 future = self.engine.submit("put_decode_ready", tuple(staged))
             self.upload_receipt = future, {u.request: u for u, _ in staged}
         elif use_async:
-            self.upload_futures.append(self.engine.submit("put_inputs", tuple(staged)))
+            if self.shared_input is not None and any(u.phase == "prefill" for u, _ in staged):
+                size = 2 * self.row_bytes * sum(u.count for u, _ in staged)
+                if self.input_position + size <= len(self.shared_input):
+                    shared_bytes = write_group(self.shared_input, self.input_position, staged, self.row_bytes)
+            if shared_bytes:
+                future = self.engine.submit("put_shared_inputs", self.input_position, tuple(u for u, _ in staged))
+                self.input_position += shared_bytes
+            else:
+                # A full region never delays a new batch or overwrites bytes
+                # which may still have a reader on another local TP rank.
+                future = self.engine.submit("put_inputs", tuple(staged))
+            self.upload_futures.append(future)
         elif self.layout.overlap_b_only:
             self.engine.rpc("put_inputs", tuple(staged), False)
         elif len(staged) == 1:
@@ -198,7 +213,7 @@ class Cloud:
         self.uploads.update((unit.request, unit) for unit, _ in staged)
         self.observe("ingress_batch", requests=[unit.request for unit, _ in staged],
                      start_ns=started, submitted_ns=submitted, asynchronous=use_async, upload_receipt=receipt,
-                     single_graph_upload=direct)
+                     single_graph_upload=direct, shared_input_bytes=shared_bytes)
         staged.clear()
 
     def receive_available(self, sock):
@@ -298,6 +313,7 @@ class Cloud:
         for future in self.upload_futures:
             future.result()
         self.upload_futures.clear()
+        self.input_position = 0
 
     def recheck_latest_batch(self):
         # Only this controller mutates uploads. Ignore cancelled or replaced steps.
@@ -598,6 +614,8 @@ class Cloud:
         try:
             if self.layout.shared_eager_output:
                 self.shared_output = create_output(self.engine.rpc, 2 * self.layout.tokens[-1] * self.row_bytes)
+            if self.layout.shared_eager_input:
+                self.shared_input = create_input(self.engine.rpc, self.ranks, 2 * self.layout.tokens[-1] * self.row_bytes)
             if self.layout.cycle_notify:
                 from .cycle_progress import CycleWaiter
 
@@ -682,6 +700,9 @@ class Cloud:
                     self.submit_deferred(late)
         finally:
             self.shared_output = None
+            if self.shared_input is not None:
+                self.shared_input.close()
+                self.shared_input = None
             if self.waiter is not None:
                 self.waiter.close()
             if wake is not None:

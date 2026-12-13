@@ -56,6 +56,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     trace_controller_pauses: bool = False
     freeze_controller_gc: bool = False
     shared_eager_output: bool = False
+    shared_eager_input: bool = False
     eager_cycle: bool = False
     eager_lookahead: bool = False
     background_eager: bool = False
@@ -91,6 +92,8 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("eager_cycle requires asynchronous retirement and standard stage inputs")
         if self.shared_eager_output and (not self.async_cycle or self.dispatch_before_egress):
             raise ValueError("shared_eager_output requires ordered cycle retirement and immediate egress")
+        if self.shared_eager_input and (not self.overlap_uploads or self.overlap_b_only or self.fuse_upload_progress):
+            raise ValueError("shared_eager_input requires asynchronous rank-local upload commands")
         if self.cooperative_cycle_notify and not self.cycle_notify:
             raise ValueError("cooperative_cycle_notify requires cycle_notify")
         if self.cycle_notify and not self.async_cycle:

@@ -24,6 +24,7 @@ from vllm_ascend.utils import enable_sp, flashcomm2_enable, set_potential_max_to
 from vllm_ascend.worker.worker import NPUWorker
 
 from .device import DecodeWorkspace, SegmentAttention, causal_mask
+from .input_region import map_input, read_group
 from .model import load_partition, local_stages
 from .output_region import map_output, publish
 from .pages import BatchRows
@@ -183,6 +184,7 @@ class SegmentWorker(NPUWorker):
         self.launch_wakeup = None
         self.cycle_notifier = None
         self.shared_output = None
+        self.shared_input = None
         if (layout.concurrent_ingress or layout.background_eager) and extra["entries"] is None:
             self.forward_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cloud-forward",
                                                    initializer=torch.npu.set_device, initargs=(self.device,))
@@ -192,9 +194,10 @@ class SegmentWorker(NPUWorker):
         pool = getattr(self, "forward_pool", None)
         if pool is not None:
             pool.shutdown(wait=True)
-        region = getattr(self, "shared_output", None)
-        if region is not None:
-            region.close()
+        for name in ("shared_input", "shared_output"):
+            region = getattr(self, name, None)
+            if region is not None:
+                region.close()
         notifier = getattr(self, "cycle_notifier", None)
         if notifier is not None:
             notifier.close()
@@ -211,6 +214,20 @@ class SegmentWorker(NPUWorker):
             raise ValueError("unexpected shared B output configuration")
         self.shared_output = map_output(path, capacity)
         return capacity
+
+    def map_eager_input(self, path, capacity):
+        expected = 2 * self.layout.tokens[-1] * self.width * self.dtype.itemsize
+        if not self.layout.shared_eager_input or self.shared_input is not None or capacity != expected:
+            raise ValueError("unexpected shared input configuration")
+        self.shared_input = map_input(path, capacity)
+        return capacity
+
+    def put_shared_inputs(self, offset, units):
+        if not self.layout.shared_eager_input or not any(u.phase == "prefill" for u in units):
+            raise ValueError("expected a shared prefill payload")
+        # put_input joins the planes and pins a private copy on each rank
+        # before returning. No reference to the shared bytes survives this RPC.
+        self.put_inputs(read_group(self.shared_input, offset, units, self.width * self.dtype.itemsize))
 
     def set_cycle_wakeup(self, address):
         if self.rank != 0:

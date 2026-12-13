@@ -93,6 +93,74 @@ def test_cloud_warmup_uses_only_non_overlapping_scratch_rows_before_admission():
         controller(warm_cloud_mixed=True, upload_tokens=(1, 1, 1, 1))
 
 
+def test_shared_prefill_drains_all_readers_before_recycling(tmp_path, monkeypatch):
+    from pathlib import Path
+    from vllm_ascend.edge_cloud.input_region import create_input, map_input, read_group
+
+    cloud, sock = controller(shared_eager_input=True)
+    readers = []
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def attach(method, path, size):
+        assert method == "map_eager_input"
+        readers.extend(map_input(path, size) for _ in range(cloud.ranks))
+        return [size] * cloud.ranks
+
+    cloud.shared_input = create_input(attach, cloud.ranks, 12)
+    assert not list(Path(tmp_path).iterdir())
+    try:
+        prompt = Work("a", 0, 0, 0, 2, "prefill", True)
+        other = Work("b", 0, 1, 0, 1, "prefill", True)
+        last = Work("c", 0, 1, 0, 1, "prefill", True)
+        f1, f2, f3 = Future(), Future(), Future()
+        cloud.engine.submit.side_effect = [f1, f2, f3]
+        cloud.submit_inputs([(prompt, (b"abCD", b"efGH"))])
+        cloud.submit_inputs([(other, (b"ij", b"KL"))])
+        cloud.submit_inputs([(last, (b"mn", b"op"))])
+        assert [c.args[:2] for c in cloud.engine.submit.call_args_list] == [
+            ("put_shared_inputs", 0), ("put_shared_inputs", 8), ("put_inputs", ((last, (b"mn", b"op")),))]
+        assert cloud.input_position == 12
+        f1.set_result(None)
+        for region in readers:
+            assert read_group(region, 0, (prompt, other), 2) == [
+                (prompt, (b"abCD", b"efGH")), (other, (b"ij", b"KL"))]
+            with pytest.raises(ValueError, match="exceeds"):
+                read_group(region, 8, (prompt,), 2)
+        f2.set_result(None)
+        f3.set_result(None)
+        cloud.finish_upload_commands()
+        assert cloud.input_position == 0
+        assert not cloud.upload_futures
+    finally:
+        cloud.shared_input.close()
+        for region in readers:
+            region.close()
+
+
+def test_shared_prefill_rejects_partial_mapping_and_failed_ack(tmp_path, monkeypatch):
+    from vllm_ascend.edge_cloud.input_region import create_input, write_group
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(RuntimeError, match="not all"):
+        create_input(lambda *args: [64, None], 2, 64)
+    cloud, sock = controller(shared_eager_input=True)
+    cloud.shared_input = bytearray(16)
+    unit = Work("d", 0, 0, 0, 1, "decode", True)
+    cloud.submit_inputs([(unit, (b"ab", b"cd"))])
+    assert cloud.engine.submit.call_args.args[0] == "put_inputs"
+    with pytest.raises(ValueError, match="mismatch"):
+        write_group(cloud.shared_input, 0, [(unit, (b"ab", b""))], 2)
+    with pytest.raises(ValueError, match="exceeds"):
+        write_group(cloud.shared_input, 15, [(unit, (b"ab", b"cd"))], 2)
+    failed = Future()
+    failed.set_exception(RuntimeError("copy not acknowledged"))
+    cloud.upload_futures.append(failed)
+    cloud.input_position = 8
+    with pytest.raises(RuntimeError, match="not acknowledged"):
+        cloud.finish_upload_commands()
+    assert cloud.input_position == 8
+
+
 def test_failure_on_forward_thread_surfaces_before_another_cycle():
     from vllm_ascend.edge_cloud.worker import SegmentWorker
 
