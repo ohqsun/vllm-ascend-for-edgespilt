@@ -53,7 +53,7 @@ class Cloud:
         self.awaiting_launch = False
         self.next_prefix = None
         self.frozen = deque()
-        self.graph_cycles = deque()
+        self.cycle_groups = deque()
         self.cycle_reports = {}
         self.waiter = None
         self.shared_output = None
@@ -281,13 +281,18 @@ class Cloud:
                     offered=[(u.request, u.step) for u in pending if u.request not in self.uploads])
 
     def can_plan_ahead(self):
-        return bool(self.layout.cycle_lookahead and len(self.graph_cycles) == 1 and self.plan.queued
-                    and all(u.phase == "decode" for q in self.plan.queues for _, _, u in q))
+        if not (self.layout.cycle_lookahead and len(self.cycle_groups) == 1 and self.plan.queued):
+            return False
+        if self.layout.eager_cycle:
+            previous = self.inflight[self.cycle_groups[0][-1]]
+            if any(u.phase != "decode" for u in previous.members):
+                return False
+        return all(u.phase == "decode" for q in self.plan.queues for _, _, u in q)
 
     def dispatch(self, *, early_a2=False):
-        # Eager execution counts actions. A frozen graph instead owns one
-        # complete slot, regardless of whether it starts at A1 or directly at B.
-        ahead = self.layout.cycle_lookahead and len(self.graph_cycles) == 1
+        # Step-by-step execution counts actions. Grouped submission owns a
+        # full cycle slot, whether the plan starts at A1 or directly at B.
+        ahead = self.layout.cycle_lookahead and len(self.cycle_groups) == 1
         if self.awaiting_launch or (not ahead and len(self.inflight) >= self.layout.inflight):
             return
         prep_ns = time.monotonic_ns()
@@ -306,19 +311,21 @@ class Cloud:
                     self.observe("freeze_recheck", cycle=plan[-1][0].cycle if plan else None, **check)
                 if not plan:
                     return
-                if all(u.phase == "decode" for u in plan[-1][0].members):
+                graph = all(u.phase == "decode" for u in plan[-1][0].members)
+                if graph or self.layout.eager_cycle:
                     commands = [(a, tuple(self.ledger.table(u, a.stage) for u in a.members))
                                 for a, _ in plan]
                     submitted = time.monotonic_ns()
-                    self.engine.rpc("launch_cycle", commands)
+                    self.engine.rpc("launch_cycle" if graph else "launch_eager_cycle", commands)
                     returned = time.monotonic_ns()
                     if self.layout.retire_cycle_together:
-                        self.graph_cycles.append(tuple((a.cycle, a.stage) for a, _ in commands))
+                        self.cycle_groups.append(tuple((a.cycle, a.stage) for a, _ in commands))
                     for (a, tables), (_, decision) in zip(commands, plan, strict=True):
                         self.inflight[a.cycle, a.stage] = a
                         self.observe("plan", action=a, prep_ns=prep_ns, freeze_ns=frozen,
                                      pick_ns=frozen, v_ns=submitted, launch_return_ns=returned,
-                                     cycle_graph=True, lookahead=ahead, kv_pages=sum(map(len, tables)), **decision)
+                                     cycle_graph=graph, eager_cycle=not graph, lookahead=ahead,
+                                     kv_pages=sum(map(len, tables)), **decision)
                     return
                 self.frozen.extend((a, d, prep_ns, frozen) for a, d in plan)
             action, decision, prep_ns, frozen = self.frozen.popleft()
@@ -378,8 +385,8 @@ class Cloud:
     def retire(self, sock):
         if not self.inflight:
             return
-        if self.graph_cycles:
-            keys = self.graph_cycles[0]
+        if self.cycle_groups:
+            keys = self.cycle_groups[0]
             if self.layout.async_cycle:
                 # A rank can complete and drop its local references before
                 # its peers. Keep the B bytes private until the whole TP group
@@ -400,7 +407,7 @@ class Cloud:
                 ranks = self.engine.rpc("retire_cycle", keys)
             for key, reports in zip(keys, zip(*ranks, strict=True), strict=True):
                 self.complete(sock, key, reports)
-            self.graph_cycles.popleft()
+            self.cycle_groups.popleft()
             return
         keys = list(self.inflight)
         ranks = self.engine.rpc("poll", keys)
@@ -479,7 +486,7 @@ class Cloud:
         end = max(r["e_ns"] for r in reports)
         available = max(r["f_ns"] for r in reports)
         progress = {}
-        if self.layout.async_cycle and self.graph_cycles and action.stage == self.layout.b:
+        if self.layout.async_cycle and self.cycle_groups and action.stage == self.layout.b:
             progress = dict(completion_calls=self.completion_calls, controller_cpu_ns=time.process_time_ns())
             if self.waiter is not None:
                 progress.update(self.waiter.counters())
@@ -554,11 +561,11 @@ class Cloud:
                     loop_ns = time.monotonic_ns()
                 late = None
                 check_completion = True
-                if self.waiter is not None and self.graph_cycles:
+                if self.waiter is not None and self.cycle_groups:
                     # A pending H2D or a partially collected TP cycle must
                     # continue to make progress even without socket input.
                     readable, check_completion = self.waiter.poll(
-                        self.graph_cycles, busy=bool(self.uploads) or self.can_plan_ahead(),
+                        self.cycle_groups, busy=bool(self.uploads) or self.can_plan_ahead(),
                         partial=bool(self.cycle_reports))
                 elif wake is not None and self.awaiting_launch:
                     epoch += 1

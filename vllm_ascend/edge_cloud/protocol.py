@@ -52,8 +52,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     warm_edge_batches: bool = False
     cycle_notify: bool = False
     shared_eager_output: bool = False
+    eager_cycle: bool = False
 
     def __post_init__(self):
+        if self.eager_cycle and (not self.async_cycle or self.decode_workspace != "standard"):
+            raise ValueError("eager_cycle requires asynchronous retirement and standard stage inputs")
         if self.shared_eager_output and (not self.async_cycle or self.dispatch_before_egress):
             raise ValueError("shared_eager_output requires ordered cycle retirement and immediate egress")
         if self.cycle_notify and not self.async_cycle:
@@ -141,6 +144,12 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     @property
     def b(self) -> int:
         return len(self.cuts) - 1
+
+    @property
+    def cloud_stage_slots(self) -> int:
+        if not self.eager_cycle:
+            return self.inflight
+        return max(self.inflight, len(self.cuts))
 
     @property
     def edge_graph_sizes(self) -> tuple[int, ...]:

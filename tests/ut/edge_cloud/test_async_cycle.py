@@ -73,6 +73,59 @@ def test_shared_output_still_excludes_cancelled_rows():
     assert "cancelled" not in cloud.ledger.sessions
 
 
+def test_frozen_eager_cycle_keeps_actions_in_order_and_reuses_the_terminal_fence():
+    from vllm_ascend.edge_cloud.worker import SegmentWorker
+
+    cloud, sock = controller(eager_cycle=True, cycle_lookahead=True)
+    admit(cloud, sock, "prefix")
+    admit(cloud, sock, "deep", 3, phase="prefill")
+    cloud.engine.rpc.reset_mock()
+    cloud.dispatch()
+    cloud.engine.rpc.assert_called_once()
+    command, actions = cloud.engine.rpc.call_args.args
+    assert command == "launch_eager_cycle"
+    assert [a.stage for a, _ in actions] == [0, 1, 2, 3]
+    assert all(len(t) == len(a.members) for a, t in actions)
+    assert cloud.layout.cloud_stage_slots == 4
+    assert not cloud.frozen and len(cloud.cycle_groups) == 1
+    plan = [c.kwargs for c in cloud.observe.call_args_list if c.args == ("plan",)]
+    assert len(plan) == 4 and all(p["eager_cycle"] and not p["cycle_graph"] for p in plan)
+    assert len({p["v_ns"] for p in plan}) == 1
+    keys = cloud.cycle_groups[0]
+    rank = SimpleNamespace(layout=cloud.layout, free_slots=[0, 1, 2, 3], launch=Mock(), cycle_notifier=Mock(),
+                           running={keys[-1]: SimpleNamespace(safe="fence")})
+    with pytest.raises(ValueError, match="complete eager suffix"):
+        SegmentWorker.launch_eager_cycle(rank, actions[:-1])
+    rank.launch.assert_not_called()
+    SegmentWorker.launch_eager_cycle(rank, actions)
+    assert [call.args for call in rank.launch.call_args_list] == actions
+    rank.cycle_notifier.notify.assert_called_once_with(keys[-1][0], "fence")
+    rank.free_slots = [0, 1, 2]
+    with pytest.raises(RuntimeError, match="insufficient slots"):
+        SegmentWorker.launch_eager_cycle(rank, actions)
+    admit(cloud, sock, "wait")
+    assert not cloud.can_plan_ahead()
+    cloud.dispatch()
+    assert cloud.plan.queued == {"wait"}
+    updates = [completion(keys, i) for i in range(4)]
+    updates[0][-1]["frames"] = (b"abXY", b"cdVW")
+    cloud.engine.rpc.return_value = updates
+    cloud.retire(sock)
+    assert not cloud.inflight and not cloud.cycle_groups
+    assert [msg.args[0][-2:] for msg in sock.send_multipart.call_args_list] == [[b"ab", b"cd"], [b"XY", b"VW"]]
+    cloud.dispatch()
+    assert cloud.engine.rpc.call_args.args[0] == "launch_cycle"
+
+
+def test_eager_cycle_requires_terminal_poll_and_separate_scratch_slots():
+    with pytest.raises(ValueError, match="eager_cycle"):
+        Layout((2,), (8,), (8,), eager_cycle=True)
+    with pytest.raises(ValueError, match="eager_cycle"):
+        controller(eager_cycle=True, decode_workspace="ahead")
+    cloud, _ = controller()
+    assert cloud.layout.cloud_stage_slots == cloud.layout.inflight == 2
+
+
 def test_notification_waiter_must_not_sleep_on_a_runnable_second_slot():
     cloud, sock = controller(cycle_lookahead=True, cycle_notify=True)
     admit(cloud, sock, "one")
@@ -81,7 +134,7 @@ def test_notification_waiter_must_not_sleep_on_a_runnable_second_slot():
     admit(cloud, sock, "two")
     assert cloud.can_plan_ahead()
     cloud.dispatch()
-    assert len(cloud.graph_cycles) == 2 and not cloud.can_plan_ahead()
+    assert len(cloud.cycle_groups) == 2 and not cloud.can_plan_ahead()
 
 
 def test_partial_group_cancellation_retains_kv_until_final_fence():
@@ -124,22 +177,22 @@ def test_two_graphs_use_distinct_requests_and_a_bounded_fifo():
         admit(cloud, sock, name)
         cloud.dispatch()
     assert list(cloud.plan.queued) == ["three"]
-    assert len(cloud.graph_cycles) == 2 and len(cloud.inflight) == 8
+    assert len(cloud.cycle_groups) == 2 and len(cloud.inflight) == 8
     assert [c.args[0] for c in cloud.engine.rpc.call_args_list] == ["launch_cycle", "launch_cycle"]
-    keys = cloud.graph_cycles[0]
+    keys = cloud.cycle_groups[0]
     cloud.engine.rpc.return_value = [completion(keys, i) for i in range(4)]
     cloud.retire(sock)
     assert cloud.ledger.sessions["one"].next_step == 1
     assert cloud.ledger.sessions["two"].next_step == 0
     cloud.dispatch()
-    assert [c[0][0] for c in cloud.graph_cycles] == [1, 2]
+    assert [c[0][0] for c in cloud.cycle_groups] == [1, 2]
     assert not cloud.plan.queued
     for name in ("two", "three"):
-        keys = cloud.graph_cycles[0]
+        keys = cloud.cycle_groups[0]
         cloud.engine.rpc.return_value = [completion(keys, i) for i in range(4)]
         cloud.retire(sock)
         assert cloud.ledger.sessions[name].next_step == 1
-    assert not cloud.inflight and not cloud.graph_cycles
+    assert not cloud.inflight and not cloud.cycle_groups
     assert [c.args[0][0] for c in sock.send_multipart.call_args_list] == [b"one", b"two", b"three"]
 
 
@@ -154,13 +207,13 @@ def test_mixed_plan_waits_for_the_graph_to_drain(pack):
     cloud.dispatch()
     cloud.engine.rpc.assert_not_called()
     assert cloud.plan.queued == {"two", "three"}
-    keys = cloud.graph_cycles[0]
+    keys = cloud.cycle_groups[0]
     cloud.engine.rpc.return_value = [completion(keys, i) for i in range(4)]
     cloud.retire(sock)
     cloud.dispatch()
     launch = cloud.engine.rpc if pack else cloud.engine.submit
     assert launch.call_args.args[0] == "launch"
-    assert not cloud.graph_cycles and cloud.frozen
+    assert not cloud.cycle_groups and cloud.frozen
 
 
 def test_single_graph_mode_keeps_existing_dispatch_gate():
@@ -169,7 +222,7 @@ def test_single_graph_mode_keeps_existing_dispatch_gate():
     cloud.dispatch()
     admit(cloud, sock, "two", 3)
     cloud.dispatch()
-    assert len(cloud.graph_cycles) == 1 and cloud.plan.queued == {"two"}
+    assert len(cloud.cycle_groups) == 1 and cloud.plan.queued == {"two"}
 
 
 @pytest.mark.parametrize("slots,async_cycle,mode", [(1, True, "masked"), (2, False, "masked"),

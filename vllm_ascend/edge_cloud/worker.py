@@ -104,8 +104,9 @@ class SegmentWorker(NPUWorker):
                 # Reserve room for routed rows, including dispatch and combine.
                 routed = hf.num_experts_per_tok * (2 * self.width + 3 * hf.moe_intermediate_size)
                 intermediate = max(intermediate, (routed + 2) // 3)
+            slots = layout.cloud_stage_slots if extra["entries"] is None else layout.inflight
             self.workspace_reserve = (
-                layout.inflight * (2 * rows * row_bytes + rows * 32
+                slots * (2 * rows * row_bytes + rows * 32
                                    + layout.sequences[-1] * table_width * 4)
                 + rows * (8 * self.width + 3 * intermediate) * self.dtype.itemsize
             )
@@ -113,7 +114,7 @@ class SegmentWorker(NPUWorker):
             required = (owned * 2 * layout.blocks * layout.block_size * self.dtype.itemsize
                         * self.model_config.get_num_kv_heads(self.parallel_config)
                         * self.model_config.get_head_size())
-            required += layout.inflight * 2 * rows * row_bytes
+            required += slots * 2 * rows * row_bytes
             if extra["entries"] is None and layout.decode_workspace != "standard":
                 n = min(layout.sequences[-1], layout.decode_limits[-1])
                 count = layout.inflight + int(layout.decode_workspace in ("ahead", "direct"))
@@ -128,10 +129,10 @@ class SegmentWorker(NPUWorker):
             self.attn = {s: SegmentAttention(self.vllm_config, self.model, layout, s,
                                              self.device, mask) for s in self.stages}
         self.scratch = torch.empty(
-            (layout.inflight, 2, layout.tokens[-1], self.width),
+            (slots, 2, layout.tokens[-1], self.width),
             dtype=self.dtype, device=self.device,
         )
-        self.free_slots = list(range(layout.inflight))
+        self.free_slots = list(range(slots))
         self.decode_free = []
         self.decode_prefix = {}
         self.boundary_free = []
@@ -603,6 +604,25 @@ class SegmentWorker(NPUWorker):
             boundary, skipped
         )
 
+    def launch_eager_cycle(self, commands):
+        """Submit a complete frozen prefill or mixed suffix in TP order.
+
+        Every action retains its own input slot and output references until
+        the terminal fence. No intermediate boundary needs host retirement.
+        """
+        if not self.layout.eager_cycle or not commands or len(commands) > len(self.free_slots):
+            raise RuntimeError("insufficient slots for frozen eager cycle")
+        final = commands[-1][0]
+        start = self.layout.b + 1 - len(commands)
+        if (start < 0 or any(a.cycle != final.cycle or a.stage != start + i
+                             for i, (a, _) in enumerate(commands))
+                or all(u.phase == "decode" for u in final.members)):
+            raise ValueError("expected one complete eager suffix")
+        for action, tables in commands:
+            self.launch(action, tables)
+        if self.cycle_notifier is not None:
+            self.cycle_notifier.notify(final.cycle, self.running[final.cycle, final.stage].safe)
+
     @torch.inference_mode()
     def capture_cycles(self):
         from .cycle_graph import CycleGraph, expanded_capacities
@@ -720,7 +740,7 @@ class SegmentWorker(NPUWorker):
         return [self.retire(key) for key in keys]
 
     def poll_cycle(self, keys):
-        """Release a rank's completed graph once, even when ranks finish out of step."""
+        """Release a complete cycle once. All earlier stages precede B on one stream."""
         if self.cycle_notifier is not None:
             self.cycle_notifier.check()
         final = keys[-1]
