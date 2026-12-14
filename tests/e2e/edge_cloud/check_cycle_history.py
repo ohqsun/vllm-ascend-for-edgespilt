@@ -44,9 +44,22 @@ def paired_replay_on_rank(w, repeats):
                 y = b.ticks.new_empty((count, *b.ticks.shape))
                 for i in range(count):
                     a.graph.replay()
-                    b.graph.replay()
-                    x[i].copy_(a.ticks)
-                    y[i].copy_(b.ticks)
+                    if w.layout.cycle_device_handoff:
+                        # The two graphs own a connected pair of event nodes.
+                        # Copy the counters *after* B. Complete the gate ring
+                        # before repeating slot zero, including for 3 slots.
+                        alternate = w.handoff.streams[1]
+                        with torch.npu.stream(alternate):
+                            b.graph.replay()
+                            x[i].copy_(a.ticks)
+                            y[i].copy_(b.ticks)
+                            if w.layout.third_decode_slot:
+                                w.third_cycles[right].graph.replay()
+                        alternate.synchronize()
+                    else:
+                        b.graph.replay()
+                        x[i].copy_(a.ticks)
+                        y[i].copy_(b.ticks)
                 previous = x[2:, -2, 0].cpu().tolist()
                 following = y[2:, 0, 0].cpu().tolist()
                 gaps = [(end - start) / 50 for start, end in zip(previous, following, strict=True)]
@@ -223,6 +236,11 @@ def test_histories_on_rank(worker, sequences, positions):
                 if w.layout.third_decode_slot:
                     third, third_logits = masked(w.third_cycles[first], True)
                 repeated, repeat_logits = masked(w.cycles[first], True)
+                if w.layout.cycle_device_handoff:
+                    # Leave the token at slot zero without recapturing a
+                    # graph or sending a second, out-of-band primer.
+                    for slot in range(1, w.layout.graph_slots):
+                        w._graph_capture(slot, first).graph.replay()
                 variable_repeat, dynamic_repeat_logits = eager()
                 padded_repeat, padded_repeat_logits = masked(w.cycles[first], False)
                 row = dict(pos=pos, first=first, active=len(members),
@@ -396,6 +414,7 @@ def main():
     parser.add_argument("--single-upload-report", type=Path, help="Check the single-row direct H2D on both slots")
     parser.add_argument("--prepare-successor", action="store_true", help="Test checked next-position metadata")
     parser.add_argument("--pipeline-report", type=Path, help="Check three concurrent decode captures")
+    parser.add_argument("--device-handoff", action="store_true", help="Gate adjacent replays on the NPU")
     parser.add_argument("--probe-suffix", default="-task14")
     parser.add_argument("--probe-token", type=int, default=184, help="One-based output token in the trace")
     args = parser.parse_args()
@@ -413,7 +432,8 @@ def main():
                     decode_upload_receipt=bool(args.single_upload_report),
                     single_graph_upload=bool(args.single_upload_report),
                     cycle_notify=args.prepare_successor, single_session_result=args.prepare_successor,
-                    single_metadata_lookahead=args.prepare_successor, third_decode_slot=bool(args.pipeline_report))
+                    single_metadata_lookahead=args.prepare_successor, third_decode_slot=bool(args.pipeline_report),
+                    cycle_device_handoff=args.device_handoff)
     default_args = executor.EngineArgs
 
     def reference(**kwargs):
