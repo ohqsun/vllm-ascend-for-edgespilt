@@ -674,6 +674,8 @@ class SegmentWorker(NPUWorker):
 
     @torch.inference_mode()
     def launch(self, action: Action, tables: Tables, next_tables: Tables = ()):
+        if self.layout.cycle_device_handoff:
+            self.handoff.after_eager()
         if self.layout.single_graph_upload:
             self._resolve_preplaced()
         prefix_buffer = self.decode_prefix.pop((action.cycle, action.stage), None)
@@ -850,7 +852,7 @@ class SegmentWorker(NPUWorker):
 
     @torch.inference_mode()
     def capture_cycles(self):
-        from .cycle_graph import CycleGraph, expanded_capacities
+        from .cycle_graph import CycleGraph, CycleHandoff, expanded_capacities
         with set_current_vllm_config(self.vllm_config):
             mode = self.layout.cycle_boundary
             if mode != "masked":
@@ -862,6 +864,21 @@ class SegmentWorker(NPUWorker):
             if self.layout.single_graph_upload:
                 from .graph_inputs import SingleRow
                 self.single_row = SingleRow(self.width, self.dtype)
+            if self.layout.cycle_device_handoff:
+                # Capture in ring order. A repeated wait outside a capture
+                # cannot consume a single external record more than once.
+                self.handoff = CycleHandoff(self.compute, torch.npu.Stream(device=self.device),
+                                            [torch.npu.ExternalEvent() for _ in range(self.layout.graph_slots)])
+                self.next_cycles = {}
+                captures = [self.cycles, self.next_cycles]
+                if self.layout.third_decode_slot:
+                    self.third_cycles = {}
+                    captures.append(self.third_cycles)
+                for first in range(self.layout.b + 1):
+                    for slot, group in enumerate(captures):
+                        group[first] = CycleGraph(self, first, gates=self.handoff.links(slot))
+                self.handoff.prime()
+                return
             for s in range(self.layout.b + 1):
                 cap = CycleGraph(self, s, boundary="reserved" if mode == "reserved" else "masked")
                 self.cycles[s] = cap
@@ -926,6 +943,12 @@ class SegmentWorker(NPUWorker):
                         else cap.stage(self, commands, stream))
             staged.record()
             staged_ns = time.monotonic_ns()
+        if self.layout.cycle_device_handoff:
+            # Only the graph envelope may overlap the preceding replay.
+            # In-graph wait/reset precedes every model op and every KV write.
+            # The post-graph clock anchor avoids charging a predecessor wait
+            # to the next graph's first stage.
+            self.compute = self.handoff.advance(self.cycle_serial)
         with torch.npu.stream(self.compute):
             actual_start = staged
             if self.layout.cycle_lookahead:
@@ -969,6 +992,8 @@ class SegmentWorker(NPUWorker):
                            rank_enter_ns=entered_ns, upload_fence_ns=upload_fence_ns,
                            staged_ns=staged_ns, replay_issued_ns=replay_issued_ns,
                            download_begin_ns=download_begin_ns, download_issued_ns=time.monotonic_ns())
+        if self.layout.cycle_device_handoff:
+            host_stamps["handoff_lane"] = self.handoff.lane
         for i, (a, _) in enumerate(commands):
             final = a.stage == self.layout.b
             self.running[a.cycle, a.stage] = Running(

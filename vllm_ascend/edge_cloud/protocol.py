@@ -78,8 +78,11 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     third_decode_slot: bool = False
     burst_rpc_reader: bool = False
     buffer_rpc_notices: bool = False
+    cycle_device_handoff: bool = False
 
     def __post_init__(self):
+        if self.cycle_device_handoff and (not self.cycle_lookahead or self.inline_cycle_anchor):
+            raise ValueError("cycle_device_handoff needs cycle_lookahead and a post-graph clock anchor")
         if self.buffer_rpc_notices and not self.idle_rpc_reader:
             raise ValueError("buffer_rpc_notices requires idle_rpc_reader")
         if self.burst_rpc_reader and not self.idle_rpc_reader:

@@ -20,6 +20,47 @@ class Bank:
     scratch: range
 
 
+class CycleHandoff:
+    """Pass one device token between *physical* slots, independent of suffix.
+
+    Every capture at slot k consumes the same external event and signals
+    k+1 after the final B stamp. Only the ordered rank producer chooses a
+    stream. A graph following eager work stays on the eager stream. The
+    token alone cannot order those non-graph commands.
+    """
+
+    def __init__(self, first, second, gates):
+        if len(gates) < 2 or first is second:
+            raise ValueError("expected distinct streams and at least two graph slots")
+        self.streams = first, second
+        self.gates = tuple(gates)
+        self.lane = 0
+        self.previous_graph = False
+        self.serial = 0
+        self.active = False
+
+    def links(self, slot):
+        return self.gates[slot], self.gates[(slot + 1) % len(self.gates)]
+
+    def prime(self):
+        if self.active:
+            raise RuntimeError("graph handoff already primed")
+        self.gates[0].record(self.streams[0])
+        self.active = True
+
+    def after_eager(self):
+        self.previous_graph = False
+
+    def advance(self, serial):
+        if not self.active or serial != self.serial:
+            raise RuntimeError("out-of-order graph handoff")
+        if self.previous_graph:
+            self.lane = 1 - self.lane
+        self.previous_graph = True
+        self.serial += 1
+        return self.streams[self.lane]
+
+
 def expanded_capacities(capacities):
     # At least one inherited row at every subsequent entrance.
     sizes = [capacities[0]]
@@ -36,7 +77,7 @@ def fits_reserved(counts, capacities):
 
 
 class CycleGraph:
-    def __init__(self, worker, first, sizes=None, boundary="masked"):
+    def __init__(self, worker, first, sizes=None, boundary="masked", *, gates=None):
         layout = worker.layout
         self.boundary = boundary
         self.sizes = sizes or tuple(min(layout.sequences[s], layout.decode_limits[s])
@@ -102,7 +143,12 @@ class CycleGraph:
             stream.synchronize()
             self.graph = torch.npu.NPUGraph()
             with torch.npu.graph(self.graph, stream=stream):
+                if gates is not None:
+                    gates[0].wait(stream)
+                    gates[0].reset(stream)
                 self.output = body()
+                if gates is not None:
+                    gates[1].record(stream)
         stream.synchronize()
 
     def mark(self, index):
