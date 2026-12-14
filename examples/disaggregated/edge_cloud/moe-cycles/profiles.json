@@ -49,6 +49,9 @@
     "b44": {"title": "共享输入后检查连续命令", "parent": "b33", "role": "cloud", "option": "burst_rpc_reader", "enabled": true},
     "b45": {"title": "共享输入与三个图槽", "parent": "b44", "role": "cloud", "option": "third_decode_slot", "enabled": true},
     "b46": {"title": "增加命令唤醒消息的缓冲容量", "parent": "b37", "role": "cloud", "option": "buffer_rpc_notices", "enabled": true},
-    "b47": {"title": "共享输入后增加唤醒缓冲容量", "parent": "b33", "role": "cloud", "option": "buffer_rpc_notices", "enabled": true}
+    "b47": {"title": "共享输入后增加唤醒缓冲容量", "parent": "b33", "role": "cloud", "option": "buffer_rpc_notices", "enabled": true},
+    "b48": {"title": "恢复图外校时作为交接对照", "parent": "b46", "role": "cloud", "option": "inline_cycle_anchor", "enabled": false},
+    "b49": {"title": "两槽在图内传递完成事件", "parent": "b48", "role": "cloud", "option": "cycle_device_handoff", "enabled": true},
+    "b50": {"title": "三槽在图内传递完成事件", "parent": "b49", "role": "cloud", "option": "third_decode_slot", "enabled": true}
   }
 }
