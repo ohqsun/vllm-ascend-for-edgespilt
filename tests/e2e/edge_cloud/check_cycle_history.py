@@ -28,7 +28,7 @@ class ReferenceWorker(SegmentWorker):
 
 
 @torch.inference_mode()
-def paired_replay_on_rank(w, repeats):
+def paired_replay_on_rank(w, repeats, drain_pairs=False):
     """Measure consecutive graph calls with the data already staged.
 
     Run after the real-history check. Reuse its final position for timing
@@ -60,11 +60,19 @@ def paired_replay_on_rank(w, repeats):
                         b.graph.replay()
                         x[i].copy_(a.ticks)
                         y[i].copy_(b.ticks)
+                        if drain_pairs:
+                            if w.layout.third_decode_slot:
+                                w.third_cycles[right].graph.replay()
+                            w.compute.synchronize()
                 previous = x[2:, -2, 0].cpu().tolist()
                 following = y[2:, 0, 0].cpu().tolist()
                 gaps = [(end - start) / 50 for start, end in zip(previous, following, strict=True)]
                 assert len(gaps) == repeats and min(gaps) >= 0
-                results.append(dict(left=left, right=right, prev_tick=previous, next_tick=following, gap_us=gaps))
+                first = x[2:, 0, 0].cpu().tolist()
+                last = y[2:, -2, 0].cpu().tolist()
+                assert all(l < a < b < r for l, a, b, r in zip(first, previous, following, last, strict=True))
+                results.append(dict(left=left, right=right, prev_tick=previous, next_tick=following, gap_us=gaps,
+                                    prev_start=first, next_end=last))
     return results
 
 
@@ -410,6 +418,8 @@ def main():
     parser.add_argument("--tp", type=int, default=4)
     parser.add_argument("--kernel-report", type=Path)
     parser.add_argument("--pair-report", type=Path)
+    parser.add_argument("--drain-pairs", action="store_true",
+                        help="Drain after each measured pair for a matched graph handoff control")
     parser.add_argument("--probe-report", type=Path, help="Also inspect a repeated trace prompt near a divergence")
     parser.add_argument("--single-upload-report", type=Path, help="Check the single-row direct H2D on both slots")
     parser.add_argument("--prepare-successor", action="store_true", help="Test checked next-position metadata")
@@ -446,7 +456,7 @@ def main():
         rows = engine.engine.collective_rpc(test_histories_on_rank, args=(sequences, (1024, 1152, 2046)))
         args.output.write_text(json.dumps(rows, indent=2))
         if args.pair_report:
-            pairs = engine.engine.collective_rpc(paired_replay_on_rank, args=(32,))
+            pairs = engine.engine.collective_rpc(paired_replay_on_rank, args=(32, args.drain_pairs))
             args.pair_report.write_text(json.dumps(pairs, indent=2))
         if args.single_upload_report:
             direct = engine.engine.collective_rpc(check_single_upload_on_rank, args=(2046,))
