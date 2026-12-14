@@ -8,7 +8,8 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from threading import get_ident
+from queue import Queue
+from threading import Thread, get_ident
 
 import msgspec
 
@@ -38,19 +39,117 @@ def serving_heap(enabled, observe):
             gc.unfreeze()
 
 
+class AsyncEventWriter:
+    """One controller submits immutable JSONL batches to one bounded writer.
+
+    The producer still takes timestamps and encodes fields before they can
+    change. A slow disk eventually applies backpressure; no records are shed.
+    Drain when the controller becomes idle and on orderly shutdown.
+    """
+
+    batch_bytes = 64 * 1024
+    threshold_ns = 500_000
+
+    def __init__(self, file):
+        self.file = file
+        self.batches = Queue(maxsize=64)
+        self.error = None
+        self.pending = []
+        self.size = self.records = self.flushed = 0
+        self.thread = Thread(target=self._run, name="cloud-event-writer", daemon=True)
+        self.thread.start()
+
+    def _write_all(self, payload):
+        while payload:
+            n = self.file.write(payload)
+            if not n:
+                raise OSError("event log made no write progress")
+            payload = payload[n:]
+
+    def _run(self):
+        while True:
+            batch = self.batches.get()
+            try:
+                if batch is None:
+                    return
+                if self.error is not None:
+                    continue  # Keep unblocking the producer on failure.
+                if isinstance(batch, int):
+                    self._write_all(msgspec.json.encode(dict(kind="event_writer_flush", records=batch)) + b"\n")
+                    self.file.flush()
+                    continue
+                payload = b"".join(batch)
+                start = time.monotonic_ns()
+                self._write_all(payload)
+                end = time.monotonic_ns()
+                if end - start >= self.threshold_ns:
+                    self._write_all(msgspec.json.encode(dict(kind="writer_io_pause", records=len(batch),
+                                                             bytes=len(payload), start_ns=start, end_ns=end)) + b"\n")
+            except BaseException as exc:
+                self.error = exc
+            finally:
+                self.batches.task_done()
+
+    def _submit(self):
+        if self.pending:
+            self.batches.put(self.pending)
+            self.pending = []
+            self.size = 0
+
+    def _check(self):
+        if self.error is not None:
+            raise OSError("cloud event writer failed") from self.error
+
+    def write(self, payload: bytes):
+        self._check()
+        self.pending.append(payload)
+        self.size += len(payload)
+        self.records += 1
+        if self.size >= self.batch_bytes:
+            self._submit()
+
+    def flush(self):
+        self._check()
+        if self.records != self.flushed:
+            self._submit()
+            self.batches.put(self.records)
+            self.batches.join()
+            self._check()
+            self.flushed = self.records
+
+    def close(self):
+        try:
+            self.flush()
+        finally:
+            self.batches.put(None)
+            self.thread.join()
+            self.file.close()
+
+
 class EventLog:
-    def __init__(self, path):
+    def __init__(self, path, *, async_writer=False):
         self.path = path
+        self.async_writer = async_writer
         self.stream = None
 
     def __enter__(self):
         if self.path:
             self.stream = Path(self.path).open("xb", buffering=0)
+            if self.async_writer:
+                try:
+                    self.stream = AsyncEventWriter(self.stream)
+                except BaseException:
+                    self.stream.close()
+                    raise
         return self
 
     def __call__(self, kind, **fields):
         if self.stream is not None:
             self.stream.write(msgspec.json.encode({"kind": kind, **fields}) + b"\n")
+
+    def flush(self):
+        if self.stream is not None:
+            self.stream.flush()
 
     def __exit__(self, *_):
         if self.stream:

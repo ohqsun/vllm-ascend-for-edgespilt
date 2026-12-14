@@ -787,6 +787,10 @@ class Cloud:
                     self.dispatch()
                 if late:
                     self.submit_deferred(late)
+                if self.layout.async_event_writer and not self.sessions and not self.waiting:
+                    flush = getattr(self.observe, "flush", None)
+                    if flush is not None:
+                        flush()
         finally:
             self.shared_output = None
             if self.shared_input is not None:

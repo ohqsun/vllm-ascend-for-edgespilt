@@ -79,6 +79,7 @@ class Layout(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     burst_rpc_reader: bool = False
     buffer_rpc_notices: bool = False
     cycle_device_handoff: bool = False
+    async_event_writer: bool = False
 
     def __post_init__(self):
         if self.cycle_device_handoff and (not self.cycle_lookahead or self.inline_cycle_anchor):

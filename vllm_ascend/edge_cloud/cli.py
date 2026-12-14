@@ -99,7 +99,7 @@ def main(argv=None):
             calibrate(engine, key, args)
             return
         logger = ControllerEventLog if args.role == "cloud" and layout.trace_controller_pauses else EventLog
-        with logger(args.events) as observe:
+        with logger(args.events, async_writer=args.role == "cloud" and layout.async_event_writer) as observe:
             observe("configuration", role=args.role, platform="ascend", checkpoint=digest, model=args.model_id or args.model,
                     revision=args.revision, hardware=engine.rpc("hardware"),
                     max_model_len=layout.max_model_len, dtype=str(engine.config.model_config.dtype),
@@ -114,6 +114,8 @@ def main(argv=None):
                         "edge_tail_batch": args.edge_tail_batch}))
             if args.role == "cloud":
                 from vllm_ascend.edge_cloud.cloud import Cloud
+                if layout.async_event_writer:
+                    observe.flush()
                 if layout.warm_cloud_mixed:
                     started = time.monotonic_ns()
                     reports = engine.rpc("warm_cloud_mixed")
