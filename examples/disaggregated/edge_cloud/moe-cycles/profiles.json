@@ -47,6 +47,8 @@
     "b42": {"title": "相邻命令间短暂查收", "parent": "b37", "role": "cloud", "option": "burst_rpc_reader", "enabled": true},
     "b43": {"title": "保留元数据预备并修复后台阻塞", "parent": "b25", "role": "cloud", "option": "idle_rpc_reader", "enabled": true},
     "b44": {"title": "共享输入后检查连续命令", "parent": "b33", "role": "cloud", "option": "burst_rpc_reader", "enabled": true},
-    "b45": {"title": "共享输入与三个图槽", "parent": "b44", "role": "cloud", "option": "third_decode_slot", "enabled": true}
+    "b45": {"title": "共享输入与三个图槽", "parent": "b44", "role": "cloud", "option": "third_decode_slot", "enabled": true},
+    "b46": {"title": "增加命令唤醒消息的缓冲容量", "parent": "b37", "role": "cloud", "option": "buffer_rpc_notices", "enabled": true},
+    "b47": {"title": "共享输入后增加唤醒缓冲容量", "parent": "b33", "role": "cloud", "option": "buffer_rpc_notices", "enabled": true}
   }
 }
