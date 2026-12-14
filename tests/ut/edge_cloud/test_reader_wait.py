@@ -5,7 +5,30 @@ from unittest.mock import Mock
 import pytest
 
 from vllm_ascend.edge_cloud.protocol import Layout
-from vllm_ascend.edge_cloud.reader_wait import ReaderWait, install_once
+from vllm_ascend.edge_cloud.reader_wait import ReaderWait, buffer_command_notices, install_once
+
+
+@pytest.mark.parametrize("previous,current", [(1, 32), (32, 32), (64, 64), (0, 0)])
+def test_only_local_command_notifications_are_buffered(previous, current):
+    import zmq
+
+    with zmq.Context() as ctx, ctx.socket(zmq.PUB) as hints, ctx.socket(zmq.XPUB) as data:
+        hints.setsockopt(zmq.SNDHWM, previous)
+        hints.bind("inproc://test_command_hints")
+        data.setsockopt(zmq.SNDHWM, 9)
+        condition = SimpleNamespace(is_reader=False, local_notify_socket=hints)
+        queue = SimpleNamespace(_is_writer=True, n_local_reader=4, n_remote_reader=0,
+                                _spin_condition=condition, local_socket=data)
+        assert buffer_command_notices(queue, 4) == {"previous": previous, "current": current}
+        assert hints.getsockopt(zmq.SNDHWM) == current
+        assert data.getsockopt(zmq.SNDHWM) == 9
+        with pytest.raises(ValueError, match="command writer"):
+            buffer_command_notices(queue, 3)
+        queue.n_remote_reader = 1
+        with pytest.raises(ValueError, match="command writer"):
+            buffer_command_notices(queue, 4)
+    with pytest.raises(ValueError, match="idle_rpc_reader"):
+        Layout((2,), (8,), (8,), buffer_rpc_notices=True)
 
 
 def test_bounded_wait_respects_timeout_and_cancel():

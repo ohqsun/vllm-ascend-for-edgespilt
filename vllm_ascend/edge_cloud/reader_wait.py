@@ -4,6 +4,30 @@
 import time
 
 
+def buffer_command_notices(queue, ranks):
+    """Give each local command pipe room for a burst of one-byte wakeups.
+
+    vLLM sends these hints separately from the SHM commands. Its default
+    SNDHWM of 1 may discard a second hint even after the first command has
+    completed. Keep conflation at the reader, the 2 ms watchdog and the
+    original native ring protocol. Never change data or response sockets.
+    """
+    import zmq
+
+    if (queue is None or not queue._is_writer or queue.n_local_reader != ranks
+            or queue.n_remote_reader or queue._spin_condition.is_reader):
+        raise ValueError("expected the local MP command writer")
+    publisher = queue._spin_condition.local_notify_socket
+    previous = publisher.getsockopt(zmq.SNDHWM)
+    # Zero denotes an unlimited queue. Do not lower an existing larger limit.
+    current = max(previous, 32) if previous else 0
+    if current != previous:
+        publisher.setsockopt(zmq.SNDHWM, current)
+        if publisher.getsockopt(zmq.SNDHWM) != current:
+            raise RuntimeError("failed to configure command notifications")
+    return {"previous": previous, "current": current}
+
+
 class ReaderWait:
     """Keep the native SHM flags and cancel socket. Bound recovery from a lost ping."""
 

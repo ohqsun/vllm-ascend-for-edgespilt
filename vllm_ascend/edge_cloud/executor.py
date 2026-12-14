@@ -43,8 +43,13 @@ class SegmentExecutor:
         self.tp = tp
         self.graph_keys = set()
         self.cycle_capture_seconds = None
+        self.command_notify_hwm = None
         if entries is None and layout.frozen_cycle_graph:
             try:
+                if layout.buffer_rpc_notices:
+                    from .reader_wait import buffer_command_notices
+
+                    self.command_notify_hwm = buffer_command_notices(self.engine.rpc_broadcast_mq, tp)
                 started = time.monotonic()
                 self.engine.collective_rpc("capture_cycles", timeout=300)
                 self.cycle_capture_seconds = time.monotonic() - started

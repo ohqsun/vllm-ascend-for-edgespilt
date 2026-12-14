@@ -108,7 +108,8 @@ def main(argv=None):
                     cycle_capture_seconds=engine.cycle_capture_seconds,
                     kv_full_context_capacity=(layout.blocks - 1) // layout.pages_per_full_context,
                     kv_cache_bytes_by_rank=engine.rpc("kv_cache_bytes") if args.events else None,
-                    **({"ingress_batch": args.ingress_batch} if args.role == "cloud" else
+                    **({"ingress_batch": args.ingress_batch, "command_notify_hwm": engine.command_notify_hwm}
+                       if args.role == "cloud" else
                        {"prefill_chunk": args.prefill_chunk, "edge_prefix_batch": args.edge_prefix_batch,
                         "edge_tail_batch": args.edge_tail_batch}))
             if args.role == "cloud":
