@@ -28,7 +28,7 @@
     "b23": {"title": "混合轮的后继排入有序队列", "parent": "b22", "role": "cloud", "option": "queue_eager_successor", "enabled": true},
     "b24": {"title": "端云直连对照，无计时代理", "parent": "b23", "role": "transport", "option": "direct_tcp", "enabled": true},
     "b25": {"title": "单请求提前写下一步元数据", "parent": "b23", "role": "cloud", "option": "single_metadata_lookahead", "enabled": true},
-    "b26": {"title": "云侧固定预热两种普通执行路径", "parent": "b25", "role": "cloud", "option": "warm_cloud_mixed", "enabled": true},
+    "b26": {"title": "云侧固定预热两种普通执行路径", "parent": "b43", "role": "cloud", "option": "warm_cloud_mixed", "enabled": true},
     "b27": {"title": "共享含预填请求的上传数据", "parent": "b26", "role": "cloud", "option": "shared_eager_input", "enabled": true},
     "b28": {"title": "每次回放只读一次共同时间戳", "parent": "b27", "role": "cloud", "option": "reuse_cycle_timing", "enabled": true},
     "b29": {"title": "收齐四卡后优先补上空闲图槽", "parent": "b28", "role": "cloud", "option": "refill_on_completion", "enabled": true},
@@ -44,6 +44,9 @@
     "b39": {"title": "在 B10 上增加第三个解码图槽", "parent": "b10", "role": "cloud", "option": "third_decode_slot", "enabled": true},
     "b40": {"title": "在 B22 上增加第三个解码图槽", "parent": "b22", "role": "cloud", "option": "third_decode_slot", "enabled": true},
     "b41": {"title": "在 B38 上增加第三个解码图槽", "parent": "b38", "role": "cloud", "option": "third_decode_slot", "enabled": true},
-    "b42": {"title": "相邻命令间短暂查收", "parent": "b37", "role": "cloud", "option": "burst_rpc_reader", "enabled": true}
+    "b42": {"title": "相邻命令间短暂查收", "parent": "b37", "role": "cloud", "option": "burst_rpc_reader", "enabled": true},
+    "b43": {"title": "保留元数据预备并修复后台阻塞", "parent": "b25", "role": "cloud", "option": "idle_rpc_reader", "enabled": true},
+    "b44": {"title": "共享输入后检查连续命令", "parent": "b33", "role": "cloud", "option": "burst_rpc_reader", "enabled": true},
+    "b45": {"title": "共享输入与三个图槽", "parent": "b44", "role": "cloud", "option": "third_decode_slot", "enabled": true}
   }
 }
